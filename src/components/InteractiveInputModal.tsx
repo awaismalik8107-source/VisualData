@@ -131,50 +131,48 @@ export const InteractiveInputModal: React.FC<Props> = ({
           {outputText || '(Program is waiting for input on stdin)'}
         </pre>
 
-        {inputHistory.length > 0 && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 8,
-              flexWrap: 'wrap',
-              padding: '6px 8px',
-              background: 'var(--bg-surface)',
-              border: '1px solid var(--border)',
-              borderRadius: 6,
-              fontSize: 11.5,
-            }}
-          >
-            <span className="mono" style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-              Inputs ({inputHistory.length}): {inputHistory.join(', ')}
-            </span>
-            <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                style={{ height: 24, fontSize: 11.5, padding: '0 6px' }}
-                disabled={sending}
-                onClick={onDeletePreviousInput}
-                title="Delete the last entered input and step back"
-              >
-                <Undo2 size={12} strokeWidth={1.75} />
-                Delete Previous
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost"
-                style={{ height: 24, fontSize: 11.5, padding: '0 6px' }}
-                disabled={sending}
-                onClick={onClearInputs}
-                title="Clear all entered inputs and restart from first prompt"
-              >
-                <Trash2 size={12} strokeWidth={1.75} />
-                Clear Inputs
-              </button>
-            </div>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 8,
+            flexWrap: 'wrap',
+            padding: '6px 8px',
+            background: 'var(--bg-surface)',
+            border: '1px solid var(--border)',
+            borderRadius: 6,
+            fontSize: 11.5,
+          }}
+        >
+          <span className="mono" style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            {inputHistory.length > 0 ? `Inputs (${inputHistory.length}): ${inputHistory.join(', ')}` : 'No previous inputs yet'}
+          </span>
+          <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ height: 24, fontSize: 11.5, padding: '0 6px' }}
+              disabled={sending || inputHistory.length === 0}
+              onClick={onDeletePreviousInput}
+              title="Delete the last entered input and step back"
+            >
+              <Undo2 size={12} strokeWidth={1.75} />
+              Delete Previous
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              style={{ height: 24, fontSize: 11.5, padding: '0 6px' }}
+              disabled={sending || inputHistory.length === 0}
+              onClick={onClearInputs}
+              title="Clear all entered inputs and restart from first prompt"
+            >
+              <Trash2 size={12} strokeWidth={1.75} />
+              Clear Inputs
+            </button>
           </div>
-        )}
+        </div>
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', gap: 8 }}>
           <input

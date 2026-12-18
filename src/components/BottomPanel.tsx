@@ -145,11 +145,35 @@ export const BottomPanel: React.FC<Props> = ({
                     <span style={{ color: 'var(--state-modified)', fontWeight: 600 }}>· Waiting for input</span>
                   )}
                 </span>
-                {waitingForInput && onStopSession && (
-                  <button className="btn btn-ghost" style={{ height: 22, fontSize: 11 }} onClick={onStopSession}>
-                    Stop
-                  </button>
-                )}
+                <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                  {onDeletePreviousInput && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ height: 22, fontSize: 11, padding: '0 6px' }}
+                      disabled={sendingInput || inputHistory.length === 0}
+                      onClick={onDeletePreviousInput}
+                    >
+                      Delete Previous
+                    </button>
+                  )}
+                  {onClearInputs && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      style={{ height: 22, fontSize: 11, padding: '0 6px' }}
+                      disabled={sendingInput || (inputHistory.length === 0 && !stdin)}
+                      onClick={onClearInputs}
+                    >
+                      Clear Inputs
+                    </button>
+                  )}
+                  {waitingForInput && onStopSession && (
+                    <button className="btn btn-ghost" style={{ height: 22, fontSize: 11 }} onClick={onStopSession}>
+                      Stop
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div style={{ flex: 1, overflow: 'auto' }}>
