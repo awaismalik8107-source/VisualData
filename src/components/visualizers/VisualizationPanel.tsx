@@ -1,4 +1,5 @@
 import React from 'react';
+import { Play, Radio } from 'lucide-react';
 import type {
   DetectedStructure,
   MemoryLeakWarning,
@@ -17,6 +18,8 @@ import { ObjectPointerVisualizer } from './ObjectPointerVisualizer';
 import { ClassDiagramView } from './ClassDiagramView';
 
 interface Props {
+  vizMode: 'live' | 'play';
+  onToggleVizMode: (mode: 'live' | 'play') => void;
   step: TraceStep | null;
   prevStep: TraceStep | null;
   staticAnalysis: StaticAnalysisResult;
@@ -24,24 +27,25 @@ interface Props {
   detectedStructures: DetectedStructure[];
   memoryLeaks: MemoryLeakWarning[];
   limitations: string[];
+  cursorNote?: string;
   onSelectView: (view: VisualizationKind) => void;
 }
 
-const VIEW_LABELS: Array<{ id: VisualizationKind; label: string }> = [
+const COMPACT_VIEWS: Array<{ id: VisualizationKind; label: string }> = [
   { id: 'auto', label: 'Auto' },
   { id: 'objects', label: 'Objects & Pointers' },
-  { id: 'linked-list', label: 'Linked List' },
   { id: 'array', label: 'Array' },
-  { id: 'tree', label: 'Tree / Heap' },
+  { id: 'tree', label: 'Tree' },
   { id: 'graph', label: 'Graph' },
   { id: 'stack-queue', label: 'Stack / Queue' },
   { id: 'dp-table', label: 'DP Table' },
   { id: 'recursion', label: 'Call Stack' },
-  { id: 'memory', label: 'Memory' },
   { id: 'classes', label: 'Classes' },
 ];
 
 export const VisualizationPanel: React.FC<Props> = ({
+  vizMode,
+  onToggleVizMode,
   step,
   prevStep,
   staticAnalysis,
@@ -49,6 +53,7 @@ export const VisualizationPanel: React.FC<Props> = ({
   detectedStructures,
   memoryLeaks,
   limitations,
+  cursorNote,
   onSelectView,
 }) => {
   const hasHeapObjects = Boolean(step && step.heap.length > 0);
@@ -62,47 +67,51 @@ export const VisualizationPanel: React.FC<Props> = ({
 
   return (
     <div className="viz-stage">
-      {/* View Switcher + Monochrome Legend */}
+      {/* Clean Top Selector Row: Visualization Type + Play Visualizer Mode Switch */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 3, flexWrap: 'wrap' }}>
-          {VIEW_LABELS.map((v) => {
-            const isDetected = detectedStructures.some((d) => d.kind === v.id);
-            const active = selectedView === v.id;
-            return (
-              <button
-                key={v.id}
-                className={`btn btn-ghost ${active ? 'btn-active' : ''}`}
-                style={{ padding: '3px 7px', fontSize: 11 }}
-                onClick={() => onSelectView(v.id)}
-              >
-                {v.label}
-                {v.id === 'auto' && effectiveView ? ` (${effectiveView})` : ''}
-                {v.id !== 'auto' && isDetected ? ' ·' : ''}
-              </button>
-            );
-          })}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <select
+            className="select"
+            aria-label="Visualization type"
+            value={selectedView}
+            onChange={(e) => onSelectView(e.target.value as VisualizationKind)}
+          >
+            {COMPACT_VIEWS.map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.id === 'auto' ? `Auto (${effectiveView})` : v.label}
+              </option>
+            ))}
+          </select>
+
+          {vizMode === 'live' ? (
+            <button
+              className="btn btn-primary"
+              onClick={() => onToggleVizMode('play')}
+              title="Open dedicated step-by-step Play Visualizer"
+            >
+              <Play size={12} />
+              Play Visualizer
+            </button>
+          ) : (
+            <button
+              className="btn btn-active"
+              onClick={() => onToggleVizMode('live')}
+              title="Return to automatic Live Visualization"
+            >
+              <Radio size={12} />
+              Back to Live
+            </button>
+          )}
         </div>
 
-        <div className="legend">
-          <span className="legend-item">
-            <span className="legend-swatch" style={{ background: 'var(--text-primary)' }} />
-            Active
+        {cursorNote && vizMode === 'live' && (
+          <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            {cursorNote}
           </span>
-          <span className="legend-item">
-            <span className="legend-swatch" style={{ background: 'var(--state-modified-bg)', borderStyle: 'dashed' }} />
-            Modified
-          </span>
-          <span className="legend-item">
-            <span className="legend-swatch" style={{ background: 'var(--state-visited-bg)' }} />
-            Visited
-          </span>
-          <span className="legend-item">
-            <span className="legend-swatch" style={{ background: 'var(--state-error)' }} />
-            Error
-          </span>
-        </div>
+        )}
       </div>
 
+      {/* Primary Diagram Area */}
       {selectedView === 'classes' ? (
         <ClassDiagramView analysis={staticAnalysis} />
       ) : !step ? (
@@ -119,18 +128,12 @@ export const VisualizationPanel: React.FC<Props> = ({
             textAlign: 'center',
           }}
         >
-          <div style={{ fontSize: 13, color: 'var(--text-secondary)', fontWeight: 600 }}>
-            Ready to compile and trace
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)', fontWeight: 500 }}>
+            Start typing C++ code to see live objects and data structures
           </div>
-          <div style={{ fontSize: 12, maxWidth: 420 }}>
-            Edit C++ code on the left or click <strong>Run &amp; Trace</strong>. Runtime objects appear only when
-            instantiated during execution.
+          <div style={{ fontSize: 12, maxWidth: 380 }}>
+            Objects appear automatically when created during execution. Hover any element to inspect memory details.
           </div>
-          {staticAnalysis.classes.length > 0 && (
-            <div style={{ marginTop: 12, width: '100%', maxWidth: 520, textAlign: 'left' }}>
-              <ClassDiagramView analysis={staticAnalysis} />
-            </div>
-          )}
         </div>
       ) : (
         <>
@@ -150,12 +153,13 @@ export const VisualizationPanel: React.FC<Props> = ({
             <RecursionMemoryVisualizer step={step} mode={effectiveView} memoryLeaks={memoryLeaks} />
           )}
 
-          {effectiveView !== 'recursion' && effectiveView !== 'memory' && (
+          {/* Only show detailed Call Stack below diagram in Play mode (keeps Live mode uncluttered) */}
+          {vizMode === 'play' && effectiveView !== 'recursion' && effectiveView !== 'memory' && (
             <RecursionMemoryVisualizer step={step} mode="recursion" memoryLeaks={memoryLeaks} />
           )}
 
           {limitations.length > 0 && (
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', padding: '4px 2px' }}>
+            <div style={{ fontSize: 11, color: 'var(--text-muted)', padding: '2px 2px' }}>
               Note: {limitations.join(' ')}
             </div>
           )}

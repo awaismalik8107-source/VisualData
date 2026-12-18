@@ -16,11 +16,10 @@ import {
   Code2,
   GitCompare,
   GraduationCap,
-  PanelBottomClose,
-  PanelBottomOpen,
-  PanelLeftClose,
-  PanelLeftOpen,
   Settings,
+  Radio,
+  ChevronUp,
+  ChevronDown,
 } from 'lucide-react';
 import type {
   AIAssistResponse,
@@ -38,6 +37,7 @@ import { CompareModal } from './components/CompareModal';
 import { PracticeModal } from './components/PracticeModal';
 import { formatCode } from './utils/codeFormatter';
 import { analyzeCppStatic } from './utils/staticAnalyzer';
+import { selectCursorAwareStep } from './utils/cursorState';
 
 export const App: React.FC = () => {
   const defaultExample = EXAMPLE_LIBRARY[0];
@@ -49,30 +49,33 @@ export const App: React.FC = () => {
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [fontSize, setFontSize] = useState<number>(13);
 
-  // Panel layout state
+  // Two independent visualization modes: 'live' (default) vs 'play' (dedicated step-by-step)
+  const [vizMode, setVizMode] = useState<'live' | 'play'>('live');
+  const [autoLive, setAutoLive] = useState<boolean>(true);
+  const [cursorLine, setCursorLine] = useState<number>(19);
+
+  // Clean panel layout (bottom drawer collapsed by default for spacious everyday workspace)
   const [leftWidthPct, setLeftWidthPct] = useState<number>(46);
-  const [bottomHeightPx, setBottomHeightPx] = useState<number>(230);
-  const [leftCollapsed, setLeftCollapsed] = useState<boolean>(false);
-  const [bottomCollapsed, setBottomCollapsed] = useState<boolean>(false);
+  const [bottomHeightPx, setBottomHeightPx] = useState<number>(220);
+  const [bottomOpen, setBottomOpen] = useState<boolean>(false);
   const [fullScreenViz, setFullScreenViz] = useState<boolean>(false);
 
   // Execution & playback state
   const [running, setRunning] = useState<boolean>(false);
   const [trace, setTrace] = useState<TraceResponse | null>(null);
   const [lastValidTrace, setLastValidTrace] = useState<TraceResponse | null>(null);
-  const [autoRun, setAutoRun] = useState<boolean>(true);
-  const [stepIndex, setStepIndex] = useState<number>(0);
+  const [playStepIndex, setPlayStepIndex] = useState<number>(0);
   const [playing, setPlaying] = useState<boolean>(false);
   const [speedMs, setSpeedMs] = useState<number>(450);
   const [breakpoints, setBreakpoints] = useState<Set<number>>(new Set());
   const [selectedView, setSelectedView] = useState<VisualizationKind>('auto');
 
-  // Config limits
+  // Secondary menu & settings
+  const [showSettingsMenu, setShowSettingsMenu] = useState<boolean>(false);
   const [maxSteps, setMaxSteps] = useState<number>(1500);
   const [timeoutMs, setTimeoutMs] = useState<number>(5000);
-  const [showSettings, setShowSettings] = useState<boolean>(false);
 
-  // Bottom panel & learning tools
+  // Bottom drawer & learning tools
   const [bottomTab, setBottomTab] = useState<BottomTab>('console');
   const [watchlist, setWatchlist] = useState<string[]>([]);
   const [assistantMode, setAssistantMode] = useState<AssistantMode>('learning');
@@ -92,17 +95,29 @@ export const App: React.FC = () => {
   const mainSplitRef = useRef<HTMLDivElement | null>(null);
   const staticAnalysis = useMemo(() => analyzeCppStatic(code), [code]);
 
-  // Preserve last successful visualization if latest compile failed
+  // Preserve last valid visualization if latest code has a syntax error
   const isStaleTrace = Boolean(trace && !trace.ok && lastValidTrace && lastValidTrace.steps.length > 0);
   const displayTrace = isStaleTrace ? lastValidTrace : trace;
+
+  // In Live mode, select the cursor-aware runtime state automatically; in Play mode, use playStepIndex
+  const cursorSelection = useMemo(
+    () => selectCursorAwareStep(displayTrace?.steps || [], cursorLine, code),
+    [displayTrace, cursorLine, code]
+  );
+
+  const activeStepIndex = vizMode === 'live' ? cursorSelection.stepIndex : playStepIndex;
   const currentStep =
-    displayTrace && displayTrace.steps.length > 0
-      ? displayTrace.steps[Math.min(stepIndex, displayTrace.steps.length - 1)]
-      : null;
+    vizMode === 'live'
+      ? cursorSelection.step
+      : displayTrace && displayTrace.steps.length > 0
+        ? displayTrace.steps[Math.min(playStepIndex, displayTrace.steps.length - 1)]
+        : null;
   const prevStep =
-    displayTrace && stepIndex > 0 && stepIndex < displayTrace.steps.length
-      ? displayTrace.steps[stepIndex - 1]
-      : null;
+    vizMode === 'live'
+      ? cursorSelection.prevStep
+      : displayTrace && playStepIndex > 0 && playStepIndex < displayTrace.steps.length
+        ? displayTrace.steps[playStepIndex - 1]
+        : null;
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -112,11 +127,9 @@ export const App: React.FC = () => {
     document.documentElement.style.setProperty('--editor-font-size', `${fontSize}px`);
   }, [fontSize]);
 
-  // Execute & trace current program
   const handleRunTrace = useCallback(async () => {
     setRunning(true);
     setPlaying(false);
-    setAiResponse(null);
     try {
       const res = await fetch('/api/execute', {
         method: 'POST',
@@ -133,14 +146,11 @@ export const App: React.FC = () => {
       setTrace(data);
       if (data.ok && data.steps.length > 0) {
         setLastValidTrace(data);
-        setStepIndex(0);
-        setSelectedView('auto');
+        setPlayStepIndex(0);
       }
-
       if (!data.ok || data.diagnostics.length > 0 || data.runtimeError) {
         setBottomTab('errors');
-      } else if (data.stdout) {
-        setBottomTab('console');
+        setBottomOpen(true);
       }
     } catch (err) {
       setTrace({
@@ -153,7 +163,7 @@ export const App: React.FC = () => {
             line: 1,
             column: 1,
             severity: 'error',
-            message: err instanceof Error ? err.message : 'Failed to connect to execution server.',
+            message: err instanceof Error ? err.message : 'Execution server unreachable.',
           },
         ],
         memoryLeaks: [],
@@ -165,78 +175,86 @@ export const App: React.FC = () => {
         limitations: [],
       });
       setBottomTab('errors');
+      setBottomOpen(true);
     } finally {
       setRunning(false);
     }
   }, [code, language, stdin, maxSteps, timeoutMs]);
 
-  // Auto-run after 1.4s of typing inactivity (when enabled)
+  // Automatic debounced execution in Live mode (900ms typing pause)
   useEffect(() => {
-    if (!autoRun || !code.trim()) return;
+    if (!autoLive || !code.trim()) return;
     const timer = window.setTimeout(() => {
       handleRunTrace();
-    }, 1400);
+    }, 900);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [code, language, autoRun]);
+  }, [code, language, stdin, autoLive]);
 
-  // Playback timer with breakpoint support
+  // Playback timer (only active in Play Visualizer mode)
   useEffect(() => {
-    if (!playing || !displayTrace || displayTrace.steps.length === 0) return;
+    if (vizMode !== 'play' || !playing || !displayTrace || displayTrace.steps.length === 0) return;
     const timer = window.setInterval(() => {
-      setStepIndex((prev) => {
+      setPlayStepIndex((prev) => {
         const next = prev + 1;
         if (next >= displayTrace.steps.length) {
           setPlaying(false);
           return prev;
         }
-        const nextLine = displayTrace.steps[next].line;
-        if (breakpoints.has(nextLine)) {
+        if (breakpoints.has(displayTrace.steps[next].line)) {
           setPlaying(false);
         }
         return next;
       });
     }, speedMs);
     return () => window.clearInterval(timer);
-  }, [playing, displayTrace, speedMs, breakpoints]);
+  }, [vizMode, playing, displayTrace, speedMs, breakpoints]);
 
-  // Step Into / Over / Out helpers using real callStack depths
+  const switchVizMode = (nextMode: 'live' | 'play') => {
+    setPlaying(false);
+    setVizMode(nextMode);
+    if (nextMode === 'play') {
+      setPlayStepIndex(0);
+      if (!displayTrace) handleRunTrace();
+    }
+  };
+
   const stepForward = () => {
     if (!displayTrace || displayTrace.steps.length === 0) return;
     setPlaying(false);
-    setStepIndex((i) => Math.min(displayTrace.steps.length - 1, i + 1));
+    setPlayStepIndex((i) => Math.min(displayTrace.steps.length - 1, i + 1));
   };
 
   const stepBackward = () => {
     if (!displayTrace || displayTrace.steps.length === 0) return;
     setPlaying(false);
-    setStepIndex((i) => Math.max(0, i - 1));
+    setPlayStepIndex((i) => Math.max(0, i - 1));
   };
 
   const stepOver = () => {
     if (!displayTrace || !currentStep) return;
     setPlaying(false);
     const curDepth = currentStep.callStack.length;
-    for (let i = stepIndex + 1; i < displayTrace.steps.length; i++) {
+    for (let i = playStepIndex + 1; i < displayTrace.steps.length; i++) {
       if (displayTrace.steps[i].callStack.length <= curDepth) {
-        setStepIndex(i);
+        setPlayStepIndex(i);
         return;
       }
     }
-    setStepIndex(displayTrace.steps.length - 1);
+    setPlayStepIndex(displayTrace.steps.length - 1);
   };
 
   const stepOut = () => {
     if (!displayTrace || !currentStep) return;
     setPlaying(false);
     const curDepth = currentStep.callStack.length;
-    for (let i = stepIndex + 1; i < displayTrace.steps.length; i++) {
+    for (let i = playStepIndex + 1; i < displayTrace.steps.length; i++) {
       if (displayTrace.steps[i].callStack.length < curDepth) {
-        setStepIndex(i);
+        setPlayStepIndex(i);
         return;
       }
     }
-    setStepIndex(displayTrace.steps.length - 1);
+    setPlayStepIndex(displayTrace.steps.length - 1);
   };
 
   const toggleBreakpoint = useCallback((line: number) => {
@@ -255,8 +273,8 @@ export const App: React.FC = () => {
     setLanguage(ex.language);
     setCode(ex.code);
     setStdin(ex.stdin || '');
-    setTrace(null);
-    setStepIndex(0);
+    setSelectedView('auto');
+    setPlayStepIndex(0);
     setPlaying(false);
   };
 
@@ -264,8 +282,7 @@ export const App: React.FC = () => {
     setLanguage('cpp');
     setCode(ex.starterCode);
     setStdin(ex.testCases[0]?.input || '');
-    setTrace(null);
-    setStepIndex(0);
+    setPlayStepIndex(0);
     setPlaying(false);
   };
 
@@ -292,7 +309,7 @@ export const App: React.FC = () => {
           currentStep,
           diagnostics: trace?.diagnostics || [],
           runtimeError: trace?.runtimeError || null,
-          stats: currentStep?.stats || trace?.steps[trace.steps.length - 1]?.stats || null,
+          stats: currentStep?.stats || displayTrace?.steps[displayTrace.steps.length - 1]?.stats || null,
           providerConfig: aiConfig,
         }),
       });
@@ -303,7 +320,6 @@ export const App: React.FC = () => {
     }
   };
 
-  // Resizable panel drag handlers
   const startHorizontalResize = (e: React.MouseEvent) => {
     e.preventDefault();
     const container = mainSplitRef.current;
@@ -311,7 +327,7 @@ export const App: React.FC = () => {
     const rect = container.getBoundingClientRect();
     const onMove = (ev: MouseEvent) => {
       const pct = ((ev.clientX - rect.left) / rect.width) * 100;
-      setLeftWidthPct(Math.min(75, Math.max(22, pct)));
+      setLeftWidthPct(Math.min(72, Math.max(24, pct)));
     };
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
@@ -327,7 +343,7 @@ export const App: React.FC = () => {
     const startH = bottomHeightPx;
     const onMove = (ev: MouseEvent) => {
       const next = startH + (startY - ev.clientY);
-      setBottomHeightPx(Math.min(480, Math.max(110, next)));
+      setBottomHeightPx(Math.min(440, Math.max(120, next)));
     };
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
@@ -337,15 +353,15 @@ export const App: React.FC = () => {
     window.addEventListener('mouseup', onUp);
   };
 
-  const activeLine = currentStep ? currentStep.line : null;
+  // Highlight active line in Play mode; in Live mode only highlight error lines so typing stays distraction-free
+  const activeLine = vizMode === 'play' && currentStep ? currentStep.line : null;
   const errorLine = trace?.runtimeError?.line ?? trace?.diagnostics[0]?.line ?? null;
-
-  // Group examples by category
+  const problemCount = (trace?.diagnostics.length || 0) + (trace?.runtimeError ? 1 : 0);
   const categories = Array.from(new Set(EXAMPLE_LIBRARY.map((e) => e.category)));
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100vh' }}>
-      {/* Top Toolbar */}
+      {/* Clean 6-Item Top Bar */}
       <header className="topbar">
         <div className="topbar-group">
           <div className="brand">
@@ -359,17 +375,16 @@ export const App: React.FC = () => {
             value={language}
             onChange={(e) => setLanguage(e.target.value as SupportedLanguage)}
           >
-            <option value="cpp">C++20 (Primary)</option>
-            <option value="python">Python 3</option>
-            <option value="javascript">JavaScript (Planned)</option>
+            <option value="cpp">C++</option>
+            <option value="python">Python</option>
           </select>
 
           <select
             className="select"
-            aria-label="Example Algorithm"
+            aria-label="Examples"
             value={selectedExampleId}
             onChange={(e) => handleSelectExample(e.target.value)}
-            style={{ maxWidth: 220 }}
+            style={{ maxWidth: 210 }}
           >
             {categories.map((cat) => (
               <optgroup key={cat} label={cat}>
@@ -381,134 +396,188 @@ export const App: React.FC = () => {
               </optgroup>
             ))}
           </select>
-
-          <button className="btn btn-primary" disabled={running} onClick={handleRunTrace} title="Compile & Trace (Ctrl+Enter)">
-            <Play size={13} />
-            {running ? 'Tracing…' : 'Run & Trace'}
-          </button>
-
-          <button
-            className={`btn btn-ghost ${autoRun ? 'btn-active' : ''}`}
-            onClick={() => setAutoRun((a) => !a)}
-            title="Automatically compile & trace after typing pauses"
-          >
-            Auto: {autoRun ? 'On' : 'Off'}
-          </button>
-
-          <button
-            className="btn btn-ghost"
-            onClick={() => setCode((c) => formatCode(c, language))}
-            title="Auto-format code"
-          >
-            <Code2 size={14} />
-            Format
-          </button>
         </div>
 
-        <div className="topbar-group">
-          <button className="btn btn-ghost" onClick={() => setShowCompare(true)} title="Side-by-side algorithm comparison">
-            <GitCompare size={14} />
-            Compare
+        <div className="topbar-group" style={{ position: 'relative' }}>
+          {/* Live Mode Status Indicator */}
+          <button
+            className={`btn btn-ghost ${autoLive && vizMode === 'live' ? 'btn-active' : ''}`}
+            onClick={() => {
+              if (vizMode === 'play') {
+                switchVizMode('live');
+              } else {
+                setAutoLive((v) => !v);
+              }
+            }}
+            title={autoLive ? 'Live auto-visualization active (click to pause)' : 'Auto-visualization paused (click to resume)'}
+          >
+            <Radio size={12} />
+            {running
+              ? 'Updating…'
+              : isStaleTrace
+                ? 'Previous state'
+                : autoLive
+                  ? 'Live'
+                  : 'Live Paused'}
           </button>
-          <button className="btn btn-ghost" onClick={() => setShowPractice(true)} title="Practice exercises & test cases">
-            <GraduationCap size={14} />
-            Practice
-          </button>
-          <div className="divider-v" />
-          <button className="btn btn-ghost" onClick={() => setFontSize((f) => Math.max(11, f - 1))} title="Decrease font size">
-            A-
-          </button>
-          <button className="btn btn-ghost" onClick={() => setFontSize((f) => Math.min(20, f + 1))} title="Increase font size">
-            A+
-          </button>
-          <button className="btn btn-ghost" onClick={() => setShowSettings((s) => !s)} title="Execution limits">
+
+          {/* Dedicated Play Visualizer Toggle */}
+          {vizMode === 'live' ? (
+            <button className="btn btn-primary" onClick={() => switchVizMode('play')}>
+              <Play size={12} />
+              Play Visualizer
+            </button>
+          ) : (
+            <button className="btn btn-active" onClick={() => switchVizMode('live')}>
+              <Radio size={12} />
+              Exit Play Mode
+            </button>
+          )}
+
+          {/* Secondary Settings Menu (Progressive Disclosure) */}
+          <button
+            className={`btn btn-ghost ${showSettingsMenu ? 'btn-active' : ''}`}
+            onClick={() => setShowSettingsMenu((s) => !s)}
+            title="Settings & tools"
+          >
             <Settings size={14} />
           </button>
-          <button
-            className="btn btn-ghost"
-            onClick={() => setLeftCollapsed((c) => !c)}
-            title={leftCollapsed ? 'Show code editor' : 'Collapse code editor'}
-          >
-            {leftCollapsed ? <PanelLeftOpen size={14} /> : <PanelLeftClose size={14} />}
-          </button>
-          <button
-            className="btn btn-ghost"
-            onClick={() => setBottomCollapsed((c) => !c)}
-            title={bottomCollapsed ? 'Show debug panel' : 'Collapse debug panel'}
-          >
-            {bottomCollapsed ? <PanelBottomOpen size={14} /> : <PanelBottomClose size={14} />}
-          </button>
-          <button
-            className="btn btn-ghost"
-            onClick={() => setFullScreenViz((f) => !f)}
-            title="Toggle full-screen visualization"
-          >
-            {fullScreenViz ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-          </button>
-          <button
-            className="btn btn-ghost"
-            onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-            title="Switch dark/light theme"
-          >
-            {theme === 'dark' ? <Sun size={14} /> : <Moon size={14} />}
-          </button>
+
+          {showSettingsMenu && (
+            <div
+              style={{
+                position: 'absolute',
+                top: 38,
+                right: 0,
+                width: 248,
+                background: 'var(--bg-panel)',
+                border: '1px solid var(--border-strong)',
+                borderRadius: 3,
+                boxShadow: 'var(--shadow-subtle)',
+                padding: 10,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                zIndex: 40,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Theme</span>
+                <button className="btn" onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}>
+                  {theme === 'dark' ? <Sun size={12} /> : <Moon size={12} />}
+                  {theme === 'dark' ? 'Light' : 'Dark'}
+                </button>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Editor Font</span>
+                <div style={{ display: 'flex', gap: 4 }}>
+                  <button className="btn" onClick={() => setFontSize((f) => Math.max(11, f - 1))}>A−</button>
+                  <button className="btn" onClick={() => setFontSize((f) => Math.min(20, f + 1))}>A+</button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Auto-run on type</span>
+                <button className={`btn ${autoLive ? 'btn-active' : ''}`} onClick={() => setAutoLive((a) => !a)}>
+                  {autoLive ? 'On' : 'Off'}
+                </button>
+              </div>
+
+              {!autoLive && (
+                <button
+                  className="btn btn-primary"
+                  onClick={() => {
+                    setShowSettingsMenu(false);
+                    handleRunTrace();
+                  }}
+                >
+                  Run Manually Now
+                </button>
+              )}
+
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <button
+                  className="btn btn-ghost"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setCode((c) => formatCode(c, language));
+                    setShowSettingsMenu(false);
+                  }}
+                >
+                  <Code2 size={13} /> Format Code
+                </button>
+                <button
+                  className="btn btn-ghost"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setFullScreenViz((f) => !f);
+                    setShowSettingsMenu(false);
+                  }}
+                >
+                  {fullScreenViz ? <Minimize2 size={13} /> : <Maximize2 size={13} />}{' '}
+                  {fullScreenViz ? 'Exit Full-Screen Canvas' : 'Full-Screen Canvas'}
+                </button>
+                <button
+                  className="btn btn-ghost"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setShowCompare(true);
+                    setShowSettingsMenu(false);
+                  }}
+                >
+                  <GitCompare size={13} /> Compare Algorithms
+                </button>
+                <button
+                  className="btn btn-ghost"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setShowPractice(true);
+                    setShowSettingsMenu(false);
+                  }}
+                >
+                  <GraduationCap size={13} /> Practice Exercises
+                </button>
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: 'var(--text-muted)' }}>
+                  Max Steps
+                  <input
+                    type="number"
+                    className="select"
+                    style={{ width: 76 }}
+                    value={maxSteps}
+                    onChange={(e) => setMaxSteps(Number(e.target.value) || 1500)}
+                  />
+                </label>
+                <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: 'var(--text-muted)' }}>
+                  Timeout (ms)
+                  <input
+                    type="number"
+                    className="select"
+                    style={{ width: 76 }}
+                    value={timeoutMs}
+                    onChange={(e) => setTimeoutMs(Number(e.target.value) || 5000)}
+                  />
+                </label>
+              </div>
+            </div>
+          )}
         </div>
       </header>
 
-      {/* Optional Execution Settings Strip */}
-      {showSettings && (
-        <div
-          style={{
-            padding: '6px 12px',
-            background: 'var(--bg-surface)',
-            borderBottom: '1px solid var(--border)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 14,
-            fontSize: 12,
-          }}
-        >
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            Max Trace Steps:
-            <input
-              type="number"
-              className="select"
-              style={{ width: 82 }}
-              min={50}
-              max={8000}
-              value={maxSteps}
-              onChange={(e) => setMaxSteps(Number(e.target.value) || 1500)}
-            />
-          </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            Timeout (ms):
-            <input
-              type="number"
-              className="select"
-              style={{ width: 82 }}
-              min={500}
-              max={15000}
-              value={timeoutMs}
-              onChange={(e) => setTimeoutMs(Number(e.target.value) || 5000)}
-            />
-          </label>
-          <span style={{ color: 'var(--text-muted)' }}>
-            {trace?.compiler ? `Engine: ${trace.compiler}` : 'Real local execution with isolated temp workspace'}
-          </span>
-        </div>
-      )}
-
-      {/* Main Workspace */}
-      <div className="workspace">
+      {/* Main Split Workspace */}
+      <div className="workspace" onClick={() => showSettingsMenu && setShowSettingsMenu(false)}>
         <div className="main-split" ref={mainSplitRef}>
-          {/* LEFT PANEL: CODE EDITOR */}
-          {!fullScreenViz && !leftCollapsed && (
+          {/* LEFT PANEL: CLEAN CODE EDITOR */}
+          {!fullScreenViz && (
             <>
               <section className="pane" style={{ width: `${leftWidthPct}%` }}>
                 <div className="pane-header">
-                  <span>Code Editor · {language.toUpperCase()}</span>
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                    Click gutter for breakpoints · Ctrl+F find · Ctrl+Enter run
+                  <span>Editor</span>
+                  <span className="mono" style={{ fontSize: 10, color: 'var(--text-muted)', textTransform: 'none' }}>
+                    Line {cursorLine}
                   </span>
                 </div>
                 <div className="pane-body">
@@ -523,6 +592,7 @@ export const App: React.FC = () => {
                     currentStep={currentStep}
                     staticAnalysis={staticAnalysis}
                     onChange={setCode}
+                    onCursorLineChange={setCursorLine}
                     onToggleBreakpoint={toggleBreakpoint}
                     onRunShortcut={handleRunTrace}
                   />
@@ -532,155 +602,161 @@ export const App: React.FC = () => {
             </>
           )}
 
-          {/* RIGHT PANEL: INTERACTIVE VISUALIZATION */}
+          {/* RIGHT PANEL: VISUALIZATION CANVAS */}
           <section className="pane" style={{ flex: 1 }}>
-            <div className="pane-header">
-              <span>Interactive Visualization</span>
-              <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                {currentStep
-                  ? `Line ${currentStep.line} · ${currentStep.functionName}()`
-                  : trace?.compiler || 'Idle'}
-              </span>
-            </div>
+            {/* Mode 2 Only: Dedicated Playback Controls & Timeline */}
+            {vizMode === 'play' && (
+              <>
+                <div className="playback-bar">
+                  <button
+                    className="btn btn-ghost"
+                    disabled={!displayTrace || displayTrace.steps.length === 0}
+                    onClick={() => {
+                      setPlaying(false);
+                      setPlayStepIndex(0);
+                    }}
+                    title="Restart"
+                  >
+                    <RotateCcw size={13} />
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={!displayTrace || playStepIndex === 0}
+                    onClick={stepBackward}
+                    title="Previous step"
+                  >
+                    <StepBack size={13} />
+                  </button>
+                  <button
+                    className={`btn ${playing ? 'btn-active' : 'btn-primary'}`}
+                    disabled={!displayTrace || displayTrace.steps.length === 0}
+                    onClick={() => setPlaying((p) => !p)}
+                    title={playing ? 'Pause' : 'Play'}
+                  >
+                    {playing ? <Pause size={13} /> : <Play size={13} />}
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={!displayTrace || displayTrace.steps.length === 0}
+                    onClick={() => {
+                      setPlaying(false);
+                      setPlayStepIndex(0);
+                    }}
+                    title="Stop"
+                  >
+                    <Square size={12} />
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={!displayTrace || playStepIndex >= displayTrace.steps.length - 1}
+                    onClick={stepForward}
+                    title="Next step"
+                  >
+                    <StepForward size={13} />
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={!displayTrace || playStepIndex >= displayTrace.steps.length - 1}
+                    onClick={stepForward}
+                    title="Step into"
+                  >
+                    <ArrowDownToLine size={13} />
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={!displayTrace || playStepIndex >= displayTrace.steps.length - 1}
+                    onClick={stepOver}
+                    title="Step over"
+                  >
+                    <ArrowRightFromLine size={13} />
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    disabled={!displayTrace || playStepIndex >= displayTrace.steps.length - 1}
+                    onClick={stepOut}
+                    title="Step out"
+                  >
+                    <ArrowUpFromLine size={13} />
+                  </button>
 
-            {/* Playback & Timeline Controls */}
-            <div className="playback-bar">
-              <button
-                className="btn btn-ghost"
-                disabled={!trace || trace.steps.length === 0}
-                onClick={() => {
-                  setPlaying(false);
-                  setStepIndex(0);
-                }}
-                title="Restart"
-              >
-                <RotateCcw size={13} />
-              </button>
-              <button
-                className="btn btn-ghost"
-                disabled={!trace || stepIndex === 0}
-                onClick={stepBackward}
-                title="Step Backward"
-              >
-                <StepBack size={13} />
-              </button>
-              <button
-                className={`btn ${playing ? 'btn-active' : ''}`}
-                disabled={!trace || trace.steps.length === 0}
-                onClick={() => setPlaying((p) => !p)}
-                title={playing ? 'Pause' : 'Play'}
-              >
-                {playing ? <Pause size={13} /> : <Play size={13} />}
-              </button>
-              <button
-                className="btn btn-ghost"
-                disabled={!trace || trace.steps.length === 0}
-                onClick={() => {
-                  setPlaying(false);
-                  setStepIndex(0);
-                }}
-                title="Stop"
-              >
-                <Square size={12} />
-              </button>
-              <button
-                className="btn btn-ghost"
-                disabled={!trace || stepIndex >= trace.steps.length - 1}
-                onClick={stepForward}
-                title="Step Forward / Step Into"
-              >
-                <StepForward size={13} />
-              </button>
-              <button
-                className="btn btn-ghost"
-                disabled={!trace || stepIndex >= trace.steps.length - 1}
-                onClick={stepForward}
-                title="Step Into"
-              >
-                <ArrowDownToLine size={13} />
-              </button>
-              <button
-                className="btn btn-ghost"
-                disabled={!trace || stepIndex >= trace.steps.length - 1}
-                onClick={stepOver}
-                title="Step Over"
-              >
-                <ArrowRightFromLine size={13} />
-              </button>
-              <button
-                className="btn btn-ghost"
-                disabled={!trace || stepIndex >= trace.steps.length - 1}
-                onClick={stepOut}
-                title="Step Out"
-              >
-                <ArrowUpFromLine size={13} />
-              </button>
+                  <input
+                    type="range"
+                    className="timeline-slider"
+                    min={0}
+                    max={Math.max(0, (displayTrace?.steps.length || 1) - 1)}
+                    value={playStepIndex}
+                    disabled={!displayTrace || displayTrace.steps.length === 0}
+                    onChange={(e) => {
+                      setPlaying(false);
+                      setPlayStepIndex(Number(e.target.value));
+                    }}
+                    aria-label="Execution timeline"
+                  />
 
-              <input
-                type="range"
-                className="timeline-slider"
-                min={0}
-                max={Math.max(0, (displayTrace?.steps.length || 1) - 1)}
-                value={stepIndex}
-                disabled={!displayTrace || displayTrace.steps.length === 0}
-                onChange={(e) => {
-                  setPlaying(false);
-                  setStepIndex(Number(e.target.value));
-                }}
-                aria-label="Execution timeline"
-              />
+                  <span className="step-badge">
+                    {displayTrace && displayTrace.steps.length > 0
+                      ? `${playStepIndex + 1} / ${displayTrace.steps.length}`
+                      : '0 / 0'}
+                  </span>
 
-              <span className="step-badge">
-                {displayTrace && displayTrace.steps.length > 0 ? `${stepIndex + 1} / ${displayTrace.steps.length}` : '0 / 0'}
-              </span>
+                  <select
+                    className="select"
+                    aria-label="Playback speed"
+                    value={speedMs}
+                    onChange={(e) => setSpeedMs(Number(e.target.value))}
+                    style={{ fontSize: 11, padding: '2px 6px' }}
+                  >
+                    <option value={1000}>0.5x</option>
+                    <option value={450}>1x</option>
+                    <option value={220}>2x</option>
+                    <option value={90}>4x</option>
+                  </select>
+                </div>
 
-              <select
-                className="select"
-                aria-label="Playback speed"
-                value={speedMs}
-                onChange={(e) => setSpeedMs(Number(e.target.value))}
-                style={{ fontSize: 11, padding: '2px 6px' }}
-              >
-                <option value={1000}>0.5x</option>
-                <option value={450}>1x</option>
-                <option value={220}>2x</option>
-                <option value={90}>4x</option>
-              </select>
-            </div>
+                {currentStep && (
+                  <div className="explanation-strip">
+                    <span>{currentStep.explanation}</span>
+                    {currentStep.changedVariables.length > 0 && (
+                      <span className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)', flexShrink: 0 }}>
+                        updated: {currentStep.changedVariables.join(', ')}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </>
+            )}
 
-            {/* Stale Trace Banner when current code has syntax error */}
+            {/* Stale Trace Banner when code is temporarily invalid */}
             {isStaleTrace && (
               <div className="stale-strip">
                 <span>
-                  Showing visualization from earlier valid run — current code has {trace?.diagnostics.length || 1}{' '}
-                  compilation issue(s).
+                  Showing state from last valid run — fix line {trace?.diagnostics[0]?.line || 1} to update automatically.
                 </span>
-                <button className="btn btn-ghost" style={{ padding: '1px 6px', fontSize: 11 }} onClick={() => setBottomTab('errors')}>
-                  View Errors
+                <button
+                  className="btn btn-ghost"
+                  style={{ padding: '1px 6px', fontSize: 11 }}
+                  onClick={() => {
+                    setBottomTab('errors');
+                    setBottomOpen(true);
+                  }}
+                >
+                  View Problem
                 </button>
               </div>
             )}
 
-            {/* Active Step Explanation / Runtime Error Strip */}
-            {displayTrace?.runtimeError && stepIndex === displayTrace.steps.length - 1 ? (
+            {displayTrace?.runtimeError && activeStepIndex === displayTrace.steps.length - 1 && (
               <div className="explanation-strip error">
                 <span>
                   <strong>Runtime Error (Line {displayTrace.runtimeError.line}):</strong> {displayTrace.runtimeError.message}
                 </span>
               </div>
-            ) : currentStep ? (
-              <div className="explanation-strip">
-                <span>{currentStep.explanation}</span>
-                {currentStep.changedVariables.length > 0 && (
-                  <span className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)', flexShrink: 0 }}>
-                    changed: {currentStep.changedVariables.join(', ')}
-                  </span>
-                )}
-              </div>
-            ) : null}
+            )}
 
             <div className="pane-body">
               <VisualizationPanel
+                vizMode={vizMode}
+                onToggleVizMode={switchVizMode}
                 step={currentStep}
                 prevStep={prevStep}
                 staticAnalysis={staticAnalysis}
@@ -688,41 +764,126 @@ export const App: React.FC = () => {
                 detectedStructures={displayTrace?.detectedStructures || []}
                 memoryLeaks={displayTrace?.memoryLeaks || []}
                 limitations={displayTrace?.limitations || []}
+                cursorNote={cursorSelection.note}
                 onSelectView={setSelectedView}
               />
             </div>
           </section>
         </div>
 
-        {/* BOTTOM PANEL: DEBUGGING & OUTPUT */}
-        {!fullScreenViz && !bottomCollapsed && (
+        {/* BOTTOM DRAWER: COLLAPSIBLE CONSOLE, PROBLEMS & ADVANCED DEBUGGING */}
+        {!fullScreenViz && (
           <>
-            <div className="resizer-h" onMouseDown={startVerticalResize} />
-            <section className="pane" style={{ height: bottomHeightPx, flexShrink: 0 }}>
-              <BottomPanel
-                activeTab={bottomTab}
-                onSelectTab={setBottomTab}
-                trace={trace}
-                currentStep={currentStep}
-                currentStepIndex={stepIndex}
-                stdin={stdin}
-                onStdinChange={setStdin}
-                watchlist={watchlist}
-                onAddWatch={(name) => setWatchlist((w) => (w.includes(name) ? w : [...w, name]))}
-                onRemoveWatch={(name) => setWatchlist((w) => w.filter((x) => x !== name))}
-                onJumpToStep={(idx) => {
-                  setPlaying(false);
-                  setStepIndex(idx);
+            {bottomOpen ? (
+              <>
+                <div className="resizer-h" onMouseDown={startVerticalResize} />
+                <section className="pane" style={{ height: bottomHeightPx, flexShrink: 0, position: 'relative' }}>
+                  <button
+                    className="btn btn-ghost"
+                    style={{ position: 'absolute', top: 3, right: 8, zIndex: 4, padding: '2px 6px', fontSize: 11 }}
+                    onClick={() => setBottomOpen(false)}
+                    title="Collapse bottom panel"
+                  >
+                    <ChevronDown size={13} /> Hide
+                  </button>
+                  <BottomPanel
+                    activeTab={bottomTab}
+                    onSelectTab={setBottomTab}
+                    trace={trace}
+                    currentStep={currentStep}
+                    currentStepIndex={activeStepIndex}
+                    stdin={stdin}
+                    onStdinChange={setStdin}
+                    watchlist={watchlist}
+                    onAddWatch={(name) => setWatchlist((w) => (w.includes(name) ? w : [...w, name]))}
+                    onRemoveWatch={(name) => setWatchlist((w) => w.filter((x) => x !== name))}
+                    onJumpToStep={(idx) => {
+                      setVizMode('play');
+                      setPlaying(false);
+                      setPlayStepIndex(idx);
+                    }}
+                    assistantMode={assistantMode}
+                    onAssistantModeChange={setAssistantMode}
+                    aiConfig={aiConfig}
+                    onAiConfigChange={setAiConfig}
+                    aiResponse={aiResponse}
+                    aiLoading={aiLoading}
+                    onAskAssistant={handleAskAssistant}
+                  />
+                </section>
+              </>
+            ) : (
+              <footer
+                style={{
+                  height: 30,
+                  background: 'var(--bg-surface)',
+                  borderTop: '1px solid var(--border)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '0 10px',
+                  fontSize: 11,
+                  color: 'var(--text-secondary)',
+                  flexShrink: 0,
                 }}
-                assistantMode={assistantMode}
-                onAssistantModeChange={setAssistantMode}
-                aiConfig={aiConfig}
-                onAiConfigChange={setAiConfig}
-                aiResponse={aiResponse}
-                aiLoading={aiLoading}
-                onAskAssistant={handleAskAssistant}
-              />
-            </section>
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <button
+                    className="btn btn-ghost"
+                    style={{ padding: '2px 6px', fontSize: 11 }}
+                    onClick={() => {
+                      setBottomTab('console');
+                      setBottomOpen(true);
+                    }}
+                  >
+                    Console
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    style={{
+                      padding: '2px 6px',
+                      fontSize: 11,
+                      color: problemCount > 0 ? 'var(--state-error)' : undefined,
+                    }}
+                    onClick={() => {
+                      setBottomTab('errors');
+                      setBottomOpen(true);
+                    }}
+                  >
+                    Problems ({problemCount})
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    style={{ padding: '2px 6px', fontSize: 11 }}
+                    onClick={() => {
+                      setBottomTab('assistant');
+                      setBottomOpen(true);
+                    }}
+                  >
+                    Assistant
+                  </button>
+                  <button
+                    className="btn btn-ghost"
+                    style={{ padding: '2px 6px', fontSize: 11 }}
+                    onClick={() => {
+                      setBottomTab('variables');
+                      setBottomOpen(true);
+                    }}
+                  >
+                    Debug Tools
+                  </button>
+                </div>
+
+                <button
+                  className="btn btn-ghost"
+                  style={{ padding: '2px 6px', fontSize: 11 }}
+                  onClick={() => setBottomOpen(true)}
+                  title="Expand console & debug panel"
+                >
+                  <ChevronUp size={13} /> Open Panel
+                </button>
+              </footer>
+            )}
           </>
         )}
       </div>

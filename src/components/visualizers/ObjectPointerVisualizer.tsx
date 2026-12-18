@@ -7,8 +7,7 @@ interface Props {
   prevStep: TraceStep | null;
 }
 
-interface StackPtrItem {
-  id: string;
+interface PointerRef {
   name: string;
   type: string;
   stackAddr: string;
@@ -17,32 +16,46 @@ interface StackPtrItem {
   changed: boolean;
 }
 
-interface ObjectBox {
+interface DiagramObject {
   address: string;
   className: string;
   freed: boolean;
   allocatedAtLine: number;
   freedAtLine?: number;
-  fields: Array<{ name: string; value: TracedValue; isPointer: boolean; pointsTo: string | null }>;
+  isLinkedNode: boolean;
+  isDoubly: boolean;
+  dataVal: string;
+  nextAddr: string | null;
+  prevAddr: string | null;
+  extraFields: Array<{ name: string; value: TracedValue; isPointer: boolean; pointsTo: string | null }>;
+  allFields: Array<{ name: string; value: TracedValue; isPointer: boolean; pointsTo: string | null }>;
+  pointers: PointerRef[];
   isNew: boolean;
 }
 
-function fmtField(v: TracedValue): string {
+function fmtCompact(v: TracedValue): string {
   if (v.kind === 'primitive') return String(v.value);
   if (v.kind === 'string') return `"${String(v.value)}"`;
-  if (v.kind === 'pointer') return v.pointsTo ? v.pointsTo.slice(-6) : 'nullptr';
+  if (v.kind === 'pointer') return v.pointsTo ? '•' : 'NULL';
   if (v.kind === 'array') return `[${(v.elements || []).map((e) => String(e.value ?? '')).join(', ')}]`;
   return String(v.value ?? '…');
 }
 
+function fmtDetailed(v: TracedValue): string {
+  if (v.kind === 'pointer') return v.pointsTo ? v.pointsTo : 'nullptr';
+  return fmtCompact(v);
+}
+
 /**
- * General Textbook Object & Pointer Relationship Visualizer.
- * Separates Stack pointer variables from Heap object instances, renders class name,
- * real memory addresses, separated attribute compartments, directional pointer arrows,
- * null symbols, deleted/dangling states, and allows dragging objects freely on the canvas.
+ * Clean Textbook Linked List & General Object Visualizer.
+ * - Linked list nodes render with clean separated compartments ([ data | next ]) and NULL terminator.
+ * - Multiple pointers targeting the same object point to that single object (zero duplicates).
+ * - Technical metadata (hex addresses, allocation line, raw fields) appears cleanly on hover/click.
+ * - Ordinary deleted nodes appear calmly as silver dashed outlines, never as red errors.
  */
 export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep }) => {
   const [dragOffsets, setDragOffsets] = useState<Record<string, { dx: number; dy: number }>>({});
+  const [inspectedAddr, setInspectedAddr] = useState<string | null>(null);
   const dragRef = useRef<{
     id: string;
     startX: number;
@@ -57,18 +70,11 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep }) => 
   const prevEdges = useMemo(() => {
     const set = new Set<string>();
     if (!prevStep) return set;
-    for (const f of prevStep.callStack) {
-      for (const v of f.variables) {
-        if (v.value.kind === 'pointer' && v.value.pointsTo) {
-          set.add(`stack:${f.id}:${v.name}->${v.value.pointsTo}`);
-        }
-      }
-    }
     for (const h of prevStep.heap) {
       if (h.value?.kind === 'struct' && h.value.fields) {
         for (const [k, fv] of Object.entries(h.value.fields)) {
           if (fv.kind === 'pointer' && fv.pointsTo) {
-            set.add(`heap:${h.address}:${k}->${fv.pointsTo}`);
+            set.add(`${h.address}:${k}->${fv.pointsTo}`);
           }
         }
       }
@@ -78,39 +84,49 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep }) => 
 
   const topFrame = step.callStack[step.callStack.length - 1];
 
-  // Collect stack pointer variables
-  const stackPtrs: StackPtrItem[] = [];
+  // Collect stack pointer variables (active frame prioritized)
+  const allPointers: PointerRef[] = [];
+  const ptrsByTarget = new Map<string, PointerRef[]>();
+  const nullPointers: PointerRef[] = [];
+
   for (const frame of step.callStack) {
     for (const v of frame.variables) {
       if (v.value.kind === 'pointer') {
         const label = frame === topFrame ? v.name : `${frame.functionName}.${v.name}`;
-        stackPtrs.push({
-          id: `stack:${frame.id}:${v.name}`,
+        const ref: PointerRef = {
           name: label,
           type: v.type,
           stackAddr: v.address,
           pointsTo: v.value.pointsTo ?? null,
           dangling: Boolean(v.value.dangling),
           changed: Boolean(v.changed),
-        });
+        };
+        allPointers.push(ref);
+        if (ref.pointsTo) {
+          const list = ptrsByTarget.get(ref.pointsTo) || [];
+          list.push(ref);
+          ptrsByTarget.set(ref.pointsTo, list);
+        } else {
+          nullPointers.push(ref);
+        }
       }
     }
   }
 
-  // Build heap object boxes
-  const objects: ObjectBox[] = (step.heap as HeapBlockSnapshot[]).map((h) => {
-    const fields: ObjectBox['fields'] = [];
+  // Build unique runtime objects (one per heap address, never duplicated)
+  const rawObjects: DiagramObject[] = (step.heap as HeapBlockSnapshot[]).map((h) => {
+    const allFields: DiagramObject['allFields'] = [];
     if (h.value?.kind === 'struct' && h.value.fields) {
-      for (const [fname, fval] of Object.entries(h.value.fields)) {
-        fields.push({
-          name: fname,
-          value: fval,
-          isPointer: fval.kind === 'pointer',
-          pointsTo: fval.kind === 'pointer' ? (fval.pointsTo ?? null) : null,
+      for (const [k, fv] of Object.entries(h.value.fields)) {
+        allFields.push({
+          name: k,
+          value: fv,
+          isPointer: fv.kind === 'pointer',
+          pointsTo: fv.kind === 'pointer' ? (fv.pointsTo ?? null) : null,
         });
       }
     } else if (h.value) {
-      fields.push({
+      allFields.push({
         name: 'value',
         value: h.value,
         isPointer: h.value.kind === 'pointer',
@@ -118,78 +134,120 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep }) => 
       });
     }
 
+    const nextField = allFields.find((f) => f.name.toLowerCase() === 'next' && f.isPointer);
+    const prevField = allFields.find((f) => f.name.toLowerCase() === 'prev' && f.isPointer);
+    const dataField =
+      allFields.find((f) => /^(data|val|value|key|item)$/i.test(f.name)) ||
+      allFields.find((f) => !f.isPointer);
+
+    const isLinkedNode = Boolean(nextField);
+    const extraFields = allFields.filter(
+      (f) => f !== nextField && f !== prevField && f !== dataField
+    );
+
     return {
       address: h.address,
       className: h.type,
       freed: h.freed,
       allocatedAtLine: h.allocatedAtLine,
       freedAtLine: h.freedAtLine,
-      fields,
+      isLinkedNode,
+      isDoubly: Boolean(prevField),
+      dataVal: dataField ? fmtCompact(dataField.value) : '—',
+      nextAddr: nextField?.pointsTo ?? null,
+      prevAddr: prevField?.pointsTo ?? null,
+      extraFields,
+      allFields,
+      pointers: ptrsByTarget.get(h.address) || [],
       isNew: !prevHeapAddrs.has(h.address),
     };
   });
 
-  if (objects.length === 0 && stackPtrs.length === 0) {
+  // Order linked list chains naturally starting from `head`, then remaining objects
+  const byAddr = new Map(rawObjects.map((o) => [o.address, o]));
+  const ordered: DiagramObject[] = [];
+  const visited = new Set<string>();
+  const headPtr = allPointers.find((p) => /^head$/i.test(p.name) && p.pointsTo)?.pointsTo;
+
+  const walk = (addr: string | null) => {
+    let cur = addr;
+    while (cur && byAddr.has(cur) && !visited.has(cur)) {
+      visited.add(cur);
+      const obj = byAddr.get(cur)!;
+      ordered.push(obj);
+      cur = obj.nextAddr;
+    }
+  };
+
+  if (headPtr) walk(headPtr);
+  for (const obj of rawObjects) {
+    if (!visited.has(obj.address)) walk(obj.address);
+  }
+
+  if (ordered.length === 0 && nullPointers.length === 0) {
     return (
-      <div className="viz-section">
-        <div className="viz-section-title">Objects &amp; Pointers (Stack → Heap)</div>
-        <div className="viz-section-body" style={{ color: 'var(--text-muted)' }}>
-          No runtime objects or pointers created yet at this step. Defining a class does not allocate an object until{' '}
-          <span className="mono">new</span> or instantiation executes.
+      <div
+        style={{
+          height: 360,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          color: 'var(--text-muted)',
+          gap: 6,
+          border: '1px solid var(--border)',
+          borderRadius: 3,
+          background: 'var(--bg-panel)',
+        }}
+      >
+        <div style={{ fontSize: 13, color: 'var(--text-secondary)', fontWeight: 500 }}>
+          No runtime objects yet at this line
+        </div>
+        <div style={{ fontSize: 12 }}>
+          Allocate an object (e.g. <span className="mono">Node* head = new Node(10);</span>) to see it appear here.
         </div>
       </div>
     );
   }
 
-  // Layout positions: Stack column on left, Heap objects arranged cleanly in grid/chain on right
-  const stackX = 24;
-  const stackBoxW = 152;
-  const stackBoxH = 48;
-  const objW = 176;
-  const headerH = 28;
-  const rowH = 26;
+  // Compute clean textbook layout coordinates
+  const nodeW = 128;
+  const nodeH = 54;
+  const gapX = 76;
+  const padX = 48;
+  const baseY = 104;
 
-  const stackPos = new Map<string, { x: number; y: number }>();
-  stackPtrs.forEach((p, idx) => {
-    stackPos.set(p.id, { x: stackX, y: 44 + idx * 66 });
-  });
-
-  const objPos = new Map<string, { x: number; y: number; h: number }>();
-  objects.forEach((obj, idx) => {
-    const col = idx % 3;
-    const row = Math.floor(idx / 3);
+  const posMap = new Map<string, { x: number; y: number; w: number; h: number }>();
+  ordered.forEach((obj, idx) => {
     const off = dragOffsets[obj.address] || { dx: 0, dy: 0 };
-    const h = headerH + Math.max(1, obj.fields.length) * rowH + 8;
-    objPos.set(obj.address, {
-      x: 248 + col * (objW + 64) + off.dx,
-      y: 44 + row * 150 + off.dy,
+    const w = obj.isLinkedNode ? (obj.isDoubly ? 152 : nodeW) : 164;
+    const h = obj.isLinkedNode
+      ? nodeH + obj.extraFields.length * 22
+      : 28 + Math.max(1, obj.allFields.length) * 24 + 6;
+    posMap.set(obj.address, {
+      x: padX + idx * (w + gapX) + off.dx,
+      y: baseY + off.dy,
+      w,
       h,
     });
   });
 
-  const svgW = Math.max(760, 248 + Math.min(3, Math.max(1, objects.length)) * (objW + 64) + 80);
-  const svgH = Math.max(320, 90 + Math.max(stackPtrs.length * 66, Math.ceil(objects.length / 3) * 150));
+  const contentW = Math.max(540, padX * 2 + ordered.length * (nodeW + gapX) + 90);
+  const contentH = Math.max(260, baseY + 140 + (nullPointers.length > 0 ? 48 : 0));
 
-  const startNodeDrag = (e: React.MouseEvent, id: string, zoom: number) => {
+  const startDrag = (e: React.MouseEvent, addr: string, zoom: number) => {
     e.stopPropagation();
-    const cur = dragOffsets[id] || { dx: 0, dy: 0 };
-    dragRef.current = {
-      id,
-      startX: e.clientX,
-      startY: e.clientY,
-      origDx: cur.dx,
-      origDy: cur.dy,
-      zoom,
-    };
+    const cur = dragOffsets[addr] || { dx: 0, dy: 0 };
+    dragRef.current = { id: addr, startX: e.clientX, startY: e.clientY, origDx: cur.dx, origDy: cur.dy, zoom };
 
     const onMove = (ev: MouseEvent) => {
       if (!dragRef.current) return;
       const dx = (ev.clientX - dragRef.current.startX) / dragRef.current.zoom;
       const dy = (ev.clientY - dragRef.current.startY) / dragRef.current.zoom;
-      const targetId = dragRef.current.id;
-      const nextDx = dragRef.current.origDx + dx;
-      const nextDy = dragRef.current.origDy + dy;
-      setDragOffsets((prev) => ({ ...prev, [targetId]: { dx: nextDx, dy: nextDy } }));
+      const id = dragRef.current.id;
+      const nx = dragRef.current.origDx + dx;
+      const ny = dragRef.current.origDy + dy;
+      setDragOffsets((prev) => ({ ...prev, [id]: { dx: nx, dy: ny } }));
     };
 
     const onUp = () => {
@@ -202,111 +260,43 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep }) => 
     window.addEventListener('mouseup', onUp);
   };
 
+  const inspectedObj = inspectedAddr ? byAddr.get(inspectedAddr) || null : null;
+
   return (
-    <div className="viz-section">
-      <div className="viz-section-title">
-        <span>Objects &amp; Pointer Graph (Drag nodes · Ctrl+Wheel zoom · Drag background to pan)</span>
-        <span className="mono" style={{ opacity: 0.75 }}>
-          {stackPtrs.length} ptr(s) · {objects.filter((o) => !o.freed).length} live object(s)
-        </span>
-      </div>
-      <div style={{ padding: 8 }}>
-        <InteractiveCanvas height={Math.min(440, Math.max(300, svgH))}>
-          {(zoom) => (
-            <svg width={svgW} height={svgH} style={{ display: 'block' }}>
-              <defs>
-                <marker id="mono-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-primary)" />
-                </marker>
-                <marker id="mono-arrow-err" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--state-error)" />
-                </marker>
-              </defs>
+    <div style={{ position: 'relative' }}>
+      <InteractiveCanvas height={420} contentWidth={contentW} contentHeight={contentH}>
+        {(zoom) => (
+          <svg width={contentW} height={contentH} style={{ display: 'block' }}>
+            <defs>
+              <marker id="tb-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-primary)" />
+              </marker>
+              <marker id="tb-arrow-muted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-muted)" />
+              </marker>
+            </defs>
 
-              {/* Column Headers */}
-              <text x={stackX} y={24} fill="var(--text-muted)" fontSize="10" fontWeight="600" fontFamily="var(--font-mono)">
-                STACK POINTERS
-              </text>
-              <line x1={212} y1={14} x2={212} y2={svgH - 14} stroke="var(--border)" strokeDasharray="3 3" />
-              <text x={248} y={24} fill="var(--text-muted)" fontSize="10" fontWeight="600" fontFamily="var(--font-mono)">
-                HEAP OBJECTS (DRAGGABLE)
-              </text>
+            {/* Object-to-Object Directional Pointer Arrows */}
+            {ordered.map((obj) => {
+              const from = posMap.get(obj.address)!;
+              const edges: React.ReactNode[] = [];
 
-              {/* Stack Pointer Boxes & Arrows to Heap */}
-              {stackPtrs.map((ptr) => {
-                const pos = stackPos.get(ptr.id)!;
-                const target = ptr.pointsTo ? objPos.get(ptr.pointsTo) : undefined;
-                const edgeKey = `${ptr.id}->${ptr.pointsTo}`;
-                const isNewEdge = Boolean(ptr.pointsTo) && !prevEdges.has(edgeKey);
-
-                return (
-                  <g key={ptr.id}>
-                    <g transform={`translate(${pos.x}, ${pos.y})`}>
-                      <rect
-                        width={stackBoxW}
-                        height={stackBoxH}
-                        rx={3}
-                        fill={ptr.dangling ? 'var(--state-error-bg)' : ptr.changed ? 'var(--state-modified-bg)' : 'var(--bg-surface)'}
-                        stroke={ptr.dangling ? 'var(--state-error)' : ptr.changed ? 'var(--text-primary)' : 'var(--border-strong)'}
-                        strokeWidth={ptr.changed ? 1.8 : 1.2}
-                      />
-                      <text x={8} y={18} fill="var(--text-primary)" fontSize="12" fontWeight="600" fontFamily="var(--font-mono)">
-                        {ptr.name}
-                      </text>
-                      <text x={stackBoxW - 8} y={18} textAnchor="end" fill="var(--text-muted)" fontSize="9" fontFamily="var(--font-mono)">
-                        {ptr.type}
-                      </text>
-                      <text
-                        x={8}
-                        y={36}
-                        fill={ptr.dangling ? 'var(--state-error)' : 'var(--text-secondary)'}
-                        fontSize="10"
-                        fontFamily="var(--font-mono)"
-                      >
-                        {ptr.pointsTo ? `${ptr.pointsTo.slice(-6)}${ptr.dangling ? ' !' : ''}` : 'nullptr ⊥'}
-                      </text>
-                      <text x={stackBoxW - 8} y={36} textAnchor="end" fill="var(--text-muted)" fontSize="9" fontFamily="var(--font-mono)">
-                        @{ptr.stackAddr.slice(-5)}
-                      </text>
-                    </g>
-
-                    {target && (
-                      <path
-                        className={isNewEdge ? 'ct-edge-new' : undefined}
-                        d={`M ${pos.x + stackBoxW} ${pos.y + stackBoxH / 2} C ${pos.x + stackBoxW + 46} ${pos.y + stackBoxH / 2}, ${target.x - 46} ${target.y + headerH / 2}, ${target.x - 4} ${target.y + headerH / 2}`}
-                        fill="none"
-                        stroke={ptr.dangling ? 'var(--state-error)' : 'var(--text-primary)'}
-                        strokeWidth={1.5}
-                        strokeDasharray={ptr.dangling ? '4 3' : undefined}
-                        markerEnd={ptr.dangling ? 'url(#mono-arrow-err)' : 'url(#mono-arrow)'}
-                      />
-                    )}
-                  </g>
-                );
-              })}
-
-              {/* Heap Object-to-Object Pointer Arrows */}
-              {objects.map((obj) => {
-                const from = objPos.get(obj.address)!;
-                return obj.fields.map((field, fIdx) => {
-                  if (!field.isPointer || !field.pointsTo) return null;
-                  const to = objPos.get(field.pointsTo);
-                  if (!to) return null;
-                  const edgeKey = `heap:${obj.address}:${field.name}->${field.pointsTo}`;
+              if (obj.isLinkedNode) {
+                if (obj.nextAddr && posMap.has(obj.nextAddr)) {
+                  const to = posMap.get(obj.nextAddr)!;
+                  const edgeKey = `${obj.address}:next->${obj.nextAddr}`;
                   const isNewEdge = !prevEdges.has(edgeKey);
-                  const startX = from.x + objW;
-                  const startY = from.y + headerH + fIdx * rowH + rowH / 2;
-                  const endX = to.x - 4;
-                  const endY = to.y + headerH / 2;
-                  const selfLoop = obj.address === field.pointsTo;
+                  const sx = from.x + from.w - 16;
+                  const sy = from.y + nodeH / 2;
+                  const ex = to.x - 4;
+                  const ey = to.y + nodeH / 2;
+                  const isBackEdge = ex < sx - 10;
 
-                  const d = selfLoop
-                    ? `M ${startX} ${startY} C ${startX + 45} ${startY - 35}, ${from.x + objW / 2} ${from.y - 42}, ${from.x + objW / 2} ${from.y - 4}`
-                    : endX >= startX
-                      ? `M ${startX} ${startY} C ${startX + 34} ${startY}, ${endX - 34} ${endY}, ${endX} ${endY}`
-                      : `M ${startX} ${startY} C ${startX + 42} ${startY + 56}, ${endX - 42} ${endY + 56}, ${endX} ${endY}`;
+                  const d = isBackEdge
+                    ? `M ${sx} ${sy + 10} C ${sx + 36} ${sy + 72}, ${ex - 36} ${ey + 72}, ${ex} ${ey + 10}`
+                    : `M ${sx} ${sy} C ${sx + 28} ${sy}, ${ex - 28} ${ey}, ${ex} ${ey}`;
 
-                  return (
+                  edges.push(
                     <path
                       key={edgeKey}
                       className={isNewEdge ? 'ct-edge-new' : undefined}
@@ -314,76 +304,269 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep }) => 
                       fill="none"
                       stroke="var(--text-primary)"
                       strokeWidth={1.6}
-                      markerEnd="url(#mono-arrow)"
+                      markerEnd="url(#tb-arrow)"
+                    />
+                  );
+                } else if (!obj.freed) {
+                  // Textbook NULL terminator
+                  const sx = from.x + from.w - 14;
+                  const sy = from.y + nodeH / 2;
+                  edges.push(
+                    <g key={`null-${obj.address}`}>
+                      <line x1={sx} y1={sy} x2={sx + 30} y2={sy} stroke="var(--text-muted)" strokeWidth={1.4} markerEnd="url(#tb-arrow-muted)" />
+                      <text x={sx + 38} y={sy + 4} fill="var(--text-muted)" fontSize="11" fontWeight="600" fontFamily="var(--font-mono)">
+                        NULL
+                      </text>
+                    </g>
+                  );
+                }
+
+                if (obj.isDoubly && obj.prevAddr && posMap.has(obj.prevAddr)) {
+                  const to = posMap.get(obj.prevAddr)!;
+                  const sx = from.x + 14;
+                  const sy = from.y + nodeH - 12;
+                  const ex = to.x + to.w + 4;
+                  const ey = to.y + nodeH - 12;
+                  edges.push(
+                    <path
+                      key={`${obj.address}:prev->${obj.prevAddr}`}
+                      d={`M ${sx} ${sy} C ${sx - 24} ${sy + 18}, ${ex + 24} ${ey + 18}, ${ex} ${ey}`}
+                      fill="none"
+                      stroke="var(--text-muted)"
+                      strokeWidth={1.3}
+                      markerEnd="url(#tb-arrow-muted)"
+                    />
+                  );
+                }
+              } else {
+                // General class pointer fields
+                obj.allFields.forEach((f, fIdx) => {
+                  if (!f.isPointer || !f.pointsTo || !posMap.has(f.pointsTo)) return;
+                  const to = posMap.get(f.pointsTo)!;
+                  const sx = from.x + from.w;
+                  const sy = from.y + 28 + fIdx * 24 + 12;
+                  const ex = to.x - 4;
+                  const ey = to.y + 18;
+                  edges.push(
+                    <path
+                      key={`${obj.address}:${f.name}->${f.pointsTo}`}
+                      d={`M ${sx} ${sy} C ${sx + 30} ${sy}, ${ex - 30} ${ey}, ${ex} ${ey}`}
+                      fill="none"
+                      stroke="var(--text-primary)"
+                      strokeWidth={1.5}
+                      markerEnd="url(#tb-arrow)"
                     />
                   );
                 });
-              })}
+              }
 
-              {/* Heap Object Boxes (Textbook Compartments) */}
-              {objects.map((obj) => {
-                const pos = objPos.get(obj.address)!;
-                return (
-                  <g
-                    key={obj.address}
-                    data-draggable="true"
-                    className={obj.isNew ? 'ct-node-new' : undefined}
-                    transform={`translate(${pos.x}, ${pos.y})`}
-                    style={{ cursor: 'move', opacity: obj.freed ? 0.48 : 1 }}
-                    onMouseDown={(e) => startNodeDrag(e, obj.address, zoom)}
-                  >
-                    <rect
-                      width={objW}
-                      height={pos.h}
-                      rx={3}
-                      fill="var(--bg-surface)"
-                      stroke={obj.freed ? 'var(--state-error)' : 'var(--border-strong)'}
-                      strokeWidth={1.4}
-                      strokeDasharray={obj.freed ? '4 3' : undefined}
-                    />
-                    {/* Class Name + Address Header */}
-                    <rect width={objW} height={headerH} rx={2} fill="var(--bg-elevated)" />
-                    <line x1={0} y1={headerH} x2={objW} y2={headerH} stroke="var(--border-strong)" />
-                    <text x={8} y={18} fill="var(--text-primary)" fontSize="11" fontWeight="700" fontFamily="var(--font-mono)">
-                      {obj.className}
-                    </text>
-                    <text x={objW - 8} y={18} textAnchor="end" fill="var(--text-muted)" fontSize="9.5" fontFamily="var(--font-mono)">
-                      {obj.freed ? 'FREED' : obj.address.slice(-6)}
-                    </text>
+              return edges;
+            })}
 
-                    {/* Attribute Compartments */}
-                    {obj.fields.map((field, fIdx) => {
-                      const y = headerH + fIdx * rowH;
-                      return (
-                        <g key={field.name}>
-                          {fIdx > 0 && <line x1={0} y1={y} x2={objW} y2={y} stroke="var(--border)" />}
-                          <line x1={objW * 0.45} y1={y} x2={objW * 0.45} y2={y + rowH} stroke="var(--border)" />
-                          <text x={8} y={y + 17} fill="var(--text-secondary)" fontSize="11" fontFamily="var(--font-mono)">
-                            {field.name}
-                          </text>
-                          <text
-                            x={objW * 0.45 + 8}
-                            y={y + 17}
-                            fill={field.isPointer && !field.pointsTo ? 'var(--text-muted)' : 'var(--text-primary)'}
-                            fontSize="11"
-                            fontWeight="600"
-                            fontFamily="var(--font-mono)"
-                          >
-                            {field.isPointer && !field.pointsTo ? 'nullptr ⊥' : fmtField(field.value)}
-                          </text>
-                          {field.isPointer && field.pointsTo && (
-                            <circle cx={objW - 7} cy={y + rowH / 2} r={3} fill="var(--text-primary)" />
-                          )}
-                        </g>
-                      );
-                    })}
+            {/* Textbook Nodes & Pointer Labels Above */}
+            {ordered.map((obj) => {
+              const pos = posMap.get(obj.address)!;
+              const isSelected = inspectedAddr === obj.address;
+
+              return (
+                <g
+                  key={obj.address}
+                  data-draggable="true"
+                  className={obj.isNew ? 'ct-node-new' : undefined}
+                  transform={`translate(${pos.x}, ${pos.y})`}
+                  style={{ cursor: 'move', opacity: obj.freed ? 0.45 : 1 }}
+                  onMouseDown={(e) => startDrag(e, obj.address, zoom)}
+                  onMouseEnter={() => setInspectedAddr(obj.address)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setInspectedAddr((cur) => (cur === obj.address ? null : obj.address));
+                  }}
+                >
+                  {/* Stack Pointer Labels pointing cleanly down to this single object */}
+                  {obj.pointers.map((ptr, pIdx) => {
+                    const spread = (pIdx - (obj.pointers.length - 1) / 2) * 58;
+                    const px = pos.w / 2 + spread;
+                    return (
+                      <g key={ptr.name}>
+                        <text
+                          x={px}
+                          y={-34}
+                          textAnchor="middle"
+                          fill={ptr.dangling ? 'var(--state-error)' : 'var(--text-primary)'}
+                          fontSize="12"
+                          fontWeight="600"
+                          fontFamily="var(--font-mono)"
+                        >
+                          {ptr.name}
+                        </text>
+                        <line
+                          x1={px}
+                          y1={-28}
+                          x2={pos.w / 2 + spread * 0.35}
+                          y2={-4}
+                          stroke={ptr.dangling ? 'var(--state-error)' : 'var(--text-primary)'}
+                          strokeWidth={1.5}
+                          strokeDasharray={ptr.dangling ? '3 2' : undefined}
+                          markerEnd="url(#tb-arrow)"
+                        />
+                      </g>
+                    );
+                  })}
+
+                  {obj.isLinkedNode ? (
+                    <>
+                      {/* Textbook Linked List Node: [ data | next ] */}
+                      <rect
+                        width={pos.w}
+                        height={pos.h}
+                        rx={3}
+                        fill="var(--bg-surface)"
+                        stroke={isSelected ? 'var(--text-primary)' : 'var(--border-strong)'}
+                        strokeWidth={isSelected ? 2 : 1.4}
+                        strokeDasharray={obj.freed ? '4 3' : undefined}
+                      />
+
+                      {obj.isDoubly && (
+                        <>
+                          <line x1={32} y1={0} x2={32} y2={nodeH} stroke="var(--border-strong)" />
+                          <circle cx={16} cy={nodeH / 2} r={3} fill={obj.prevAddr ? 'var(--text-primary)' : 'none'} stroke="var(--text-muted)" />
+                        </>
+                      )}
+
+                      {/* Data / Next divider */}
+                      <line x1={pos.w - 36} y1={0} x2={pos.w - 36} y2={nodeH} stroke="var(--border-strong)" />
+
+                      {/* Prominent Data Value */}
+                      <text
+                        x={obj.isDoubly ? (32 + (pos.w - 36)) / 2 : (pos.w - 36) / 2}
+                        y={nodeH / 2 + 6}
+                        textAnchor="middle"
+                        fill="var(--text-primary)"
+                        fontSize="17"
+                        fontWeight="600"
+                        fontFamily="var(--font-mono)"
+                      >
+                        {obj.dataVal}
+                      </text>
+
+                      {/* Next Pointer Compartment Dot */}
+                      {obj.nextAddr ? (
+                        <circle cx={pos.w - 18} cy={nodeH / 2} r={3.5} fill="var(--text-primary)" />
+                      ) : (
+                        <line x1={pos.w - 26} y1={nodeH - 14} x2={pos.w - 10} y2={14} stroke="var(--text-muted)" strokeWidth={1.2} />
+                      )}
+
+                      {/* Extra class attributes if defined */}
+                      {obj.extraFields.map((ef, eIdx) => {
+                        const y = nodeH + eIdx * 22;
+                        return (
+                          <g key={ef.name}>
+                            <line x1={0} y1={y} x2={pos.w} y2={y} stroke="var(--border)" />
+                            <text x={8} y={y + 15} fill="var(--text-muted)" fontSize="10" fontFamily="var(--font-mono)">
+                              {ef.name}: {fmtCompact(ef.value)}
+                            </text>
+                          </g>
+                        );
+                      })}
+
+                      {/* Subtle class caption below */}
+                      <text x={pos.w / 2} y={pos.h + 15} textAnchor="middle" fill="var(--text-muted)" fontSize="10" fontFamily="var(--font-mono)">
+                        {obj.freed ? `${obj.className} (deleted)` : obj.className}
+                      </text>
+                    </>
+                  ) : (
+                    <>
+                      {/* General Textbook Class Instance */}
+                      <rect
+                        width={pos.w}
+                        height={pos.h}
+                        rx={3}
+                        fill="var(--bg-surface)"
+                        stroke={isSelected ? 'var(--text-primary)' : 'var(--border-strong)'}
+                        strokeWidth={isSelected ? 2 : 1.4}
+                        strokeDasharray={obj.freed ? '4 3' : undefined}
+                      />
+                      <rect width={pos.w} height={26} rx={2} fill="var(--bg-elevated)" />
+                      <line x1={0} y1={26} x2={pos.w} y2={26} stroke="var(--border-strong)" />
+                      <text x={pos.w / 2} y={17} textAnchor="middle" fill="var(--text-primary)" fontSize="11" fontWeight="600" fontFamily="var(--font-mono)">
+                        {obj.freed ? `${obj.className} (deleted)` : obj.className}
+                      </text>
+                      {obj.allFields.map((f, fIdx) => {
+                        const y = 26 + fIdx * 24;
+                        return (
+                          <g key={f.name}>
+                            {fIdx > 0 && <line x1={0} y1={y} x2={pos.w} y2={y} stroke="var(--border)" />}
+                            <text x={8} y={y + 16} fill="var(--text-secondary)" fontSize="11" fontFamily="var(--font-mono)">
+                              {f.name}
+                            </text>
+                            <text x={pos.w - 8} y={y + 16} textAnchor="end" fill="var(--text-primary)" fontSize="11" fontWeight="600" fontFamily="var(--font-mono)">
+                              {fmtCompact(f.value)}
+                            </text>
+                          </g>
+                        );
+                      })}
+                    </>
+                  )}
+                </g>
+              );
+            })}
+
+            {/* Null Pointers Row (e.g. `Node* head = nullptr;`) */}
+            {nullPointers.length > 0 && (
+              <g transform={`translate(${padX}, ${baseY + 106})`}>
+                {nullPointers.map((np, idx) => (
+                  <g key={np.name} transform={`translate(${idx * 140}, 0)`}>
+                    <text x={0} y={14} fill="var(--text-primary)" fontSize="12" fontWeight="600" fontFamily="var(--font-mono)">
+                      {np.name}
+                    </text>
+                    <line x1={np.name.length * 8 + 8} y1={10} x2={np.name.length * 8 + 34} y2={10} stroke="var(--text-muted)" strokeWidth={1.3} markerEnd="url(#tb-arrow-muted)" />
+                    <text x={np.name.length * 8 + 42} y={14} fill="var(--text-muted)" fontSize="11" fontFamily="var(--font-mono)">
+                      NULL
+                    </text>
                   </g>
-                );
-              })}
-            </svg>
-          )}
-        </InteractiveCanvas>
-      </div>
+                ))}
+              </g>
+            )}
+          </svg>
+        )}
+      </InteractiveCanvas>
+
+      {/* Progressive Disclosure Inspector Popover (only shown on hover/click of an object) */}
+      {inspectedObj && (
+        <div
+          className="inspector-popover"
+          style={{
+            position: 'absolute',
+            bottom: 10,
+            left: 10,
+            background: 'var(--bg-surface)',
+            border: '1px solid var(--border-strong)',
+            borderRadius: 3,
+            padding: '8px 10px',
+            fontFamily: 'var(--font-mono)',
+            fontSize: 11,
+            minWidth: 210,
+            boxShadow: 'var(--shadow-subtle)',
+            zIndex: 6,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, gap: 12 }}>
+            <strong>{inspectedObj.className}</strong>
+            <span style={{ color: 'var(--text-muted)' }}>{inspectedObj.address}</span>
+          </div>
+          {inspectedObj.allFields.map((f) => (
+            <div key={f.name} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, color: 'var(--text-secondary)' }}>
+              <span>{f.name}</span>
+              <span style={{ color: 'var(--text-primary)' }}>{fmtDetailed(f.value)}</span>
+            </div>
+          ))}
+          <div style={{ marginTop: 4, fontSize: 10, color: 'var(--text-muted)' }}>
+            {inspectedObj.freed
+              ? `Allocated L${inspectedObj.allocatedAtLine} · Deleted L${inspectedObj.freedAtLine}`
+              : `Allocated at line ${inspectedObj.allocatedAtLine}`}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

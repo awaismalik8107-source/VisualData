@@ -41,6 +41,7 @@ interface CodeEditorProps {
   currentStep: TraceStep | null;
   staticAnalysis: StaticAnalysisResult;
   onChange: (nextCode: string) => void;
+  onCursorLineChange?: (line: number) => void;
   onToggleBreakpoint: (line: number) => void;
   onRunShortcut: () => void;
 }
@@ -179,18 +180,21 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   currentStep,
   staticAnalysis,
   onChange,
+  onCursorLineChange,
   onToggleBreakpoint,
   onRunShortcut,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const onChangeRef = useRef(onChange);
+  const onCursorRef = useRef(onCursorLineChange);
   const onToggleBpRef = useRef(onToggleBreakpoint);
   const onRunRef = useRef(onRunShortcut);
   const stepRef = useRef(currentStep);
   const analysisRef = useRef(staticAnalysis);
 
   onChangeRef.current = onChange;
+  onCursorRef.current = onCursorLineChange;
   onToggleBpRef.current = onToggleBreakpoint;
   onRunRef.current = onRunShortcut;
   stepRef.current = currentStep;
@@ -331,6 +335,11 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         EditorView.updateListener.of((update) => {
           if (update.docChanged) {
             onChangeRef.current(update.state.doc.toString());
+          }
+          if (update.selectionSet || update.docChanged) {
+            const head = update.state.selection.main.head;
+            const lineNo = update.state.doc.lineAt(head).number;
+            onCursorRef.current?.(lineNo);
           }
         }),
       ],

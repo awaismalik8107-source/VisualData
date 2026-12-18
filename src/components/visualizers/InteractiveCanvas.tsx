@@ -1,23 +1,48 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 
 interface Props {
   height?: number;
+  contentWidth?: number;
+  contentHeight?: number;
   children: (zoom: number) => React.ReactNode;
 }
 
 /**
- * Interactive monochrome pan & zoom viewport for data structure diagrams.
- * Supports wheel zoom, background click-drag panning, and toolbar reset.
+ * Interactive monochrome pan, zoom, and fit-to-screen viewport.
+ * Supports Ctrl+Wheel zoom, drag-to-pan, and one-click Fit-to-Screen.
  */
-export const InteractiveCanvas: React.FC<Props> = ({ height = 340, children }) => {
+export const InteractiveCanvas: React.FC<Props> = ({
+  height = 420,
+  contentWidth = 720,
+  contentHeight = 320,
+  children,
+}) => {
+  const viewportRef = useRef<HTMLDivElement | null>(null);
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const panningRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
 
+  const fitToScreen = useCallback(() => {
+    const el = viewportRef.current;
+    if (!el) {
+      setZoom(1);
+      setPan({ x: 0, y: 0 });
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    const pad = 28;
+    const scaleX = (rect.width - pad) / Math.max(contentWidth, 240);
+    const scaleY = (rect.height - pad) / Math.max(contentHeight, 180);
+    const nextZoom = Math.min(1.2, Math.max(0.45, Number(Math.min(scaleX, scaleY).toFixed(2))));
+    const offsetX = Math.max(12, Math.round((rect.width - contentWidth * nextZoom) / 2));
+    const offsetY = Math.max(12, Math.round((rect.height - contentHeight * nextZoom) / 2));
+    setZoom(nextZoom);
+    setPan({ x: offsetX, y: offsetY });
+  }, [contentWidth, contentHeight]);
+
   const onMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    // Only pan when dragging background (not a draggable diagram node)
     const target = e.target as HTMLElement;
-    if (target.closest('[data-draggable="true"]') || target.closest('.canvas-controls')) {
+    if (target.closest('[data-draggable="true"]') || target.closest('.canvas-controls') || target.closest('.inspector-popover')) {
       return;
     }
     panningRef.current = {
@@ -48,8 +73,9 @@ export const InteractiveCanvas: React.FC<Props> = ({ height = 340, children }) =
 
   return (
     <div
+      ref={viewportRef}
       className="canvas-viewport"
-      style={{ height }}
+      style={{ height, minHeight: height }}
       onMouseDown={onMouseDown}
       onMouseMove={onMouseMove}
       onMouseUp={onMouseUp}
@@ -59,7 +85,7 @@ export const InteractiveCanvas: React.FC<Props> = ({ height = 340, children }) =
       <div className="canvas-controls">
         <button
           className="btn btn-ghost"
-          style={{ padding: '2px 6px', fontSize: 11 }}
+          style={{ padding: '2px 6px', fontSize: 12 }}
           onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.15).toFixed(2))))}
           title="Zoom out"
         >
@@ -70,7 +96,7 @@ export const InteractiveCanvas: React.FC<Props> = ({ height = 340, children }) =
         </span>
         <button
           className="btn btn-ghost"
-          style={{ padding: '2px 6px', fontSize: 11 }}
+          style={{ padding: '2px 6px', fontSize: 12 }}
           onClick={() => setZoom((z) => Math.min(2, Number((z + 0.15).toFixed(2))))}
           title="Zoom in"
         >
@@ -78,14 +104,11 @@ export const InteractiveCanvas: React.FC<Props> = ({ height = 340, children }) =
         </button>
         <button
           className="btn btn-ghost"
-          style={{ padding: '2px 6px', fontSize: 10 }}
-          onClick={() => {
-            setZoom(1);
-            setPan({ x: 0, y: 0 });
-          }}
-          title="Reset pan & zoom"
+          style={{ padding: '2px 7px', fontSize: 11 }}
+          onClick={fitToScreen}
+          title="Fit diagram to screen"
         >
-          Reset
+          Fit
         </button>
       </div>
 
@@ -95,6 +118,7 @@ export const InteractiveCanvas: React.FC<Props> = ({ height = 340, children }) =
           transformOrigin: '0 0',
           width: '100%',
           height: '100%',
+          transition: panningRef.current ? 'none' : 'transform 0.12s ease-out',
         }}
       >
         {children(zoom)}
