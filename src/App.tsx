@@ -350,18 +350,26 @@ export const App: React.FC = () => {
 
   // Playback timer (Play Visualizer mode only)
   useEffect(() => {
-    if (vizMode !== 'play' || !playing || !displayTrace || displayTrace.steps.length === 0) return;
+    if (vizMode !== 'play' || !playing) return;
+    const total = displayTrace?.steps.length ?? 0;
+    if (total === 0) {
+      setPlaying(false);
+      if (activeSessionId && execStatus === 'waiting_input') {
+        setShowInputModal(true);
+      }
+      return;
+    }
     const timer = window.setInterval(() => {
       setPlayStepIndex((prev) => {
         const next = prev + 1;
-        if (next >= displayTrace.steps.length) {
+        if (next >= total) {
           setPlaying(false);
           if (activeSessionId && execStatus === 'waiting_input') {
             setShowInputModal(true);
           }
           return prev;
         }
-        if (breakpoints.has(displayTrace.steps[next].line)) {
+        if (breakpoints.has(displayTrace!.steps[next].line)) {
           setPlaying(false);
         }
         return next;
@@ -427,13 +435,28 @@ export const App: React.FC = () => {
       setShowInputModal(false);
     } else if (nextMode === 'play') {
       setPlayStepIndex(0);
-      if (!displayTrace) executeTrace();
+      if (!displayTrace) {
+        executeTrace();
+      } else if (activeSessionId && execStatus === 'waiting_input' && displayTrace.steps.length <= 1) {
+        setShowInputModal(true);
+      }
     }
   };
 
   const stepForward = () => {
-    if (!displayTrace || displayTrace.steps.length === 0) return;
+    if (!displayTrace || displayTrace.steps.length === 0) {
+      if (vizMode === 'play' && activeSessionId && execStatus === 'waiting_input') {
+        setShowInputModal(true);
+      }
+      return;
+    }
     setPlaying(false);
+    if (playStepIndex >= displayTrace.steps.length - 1) {
+      if (vizMode === 'play' && activeSessionId && execStatus === 'waiting_input') {
+        setShowInputModal(true);
+      }
+      return;
+    }
     setPlayStepIndex((i) => Math.min(displayTrace.steps.length - 1, i + 1));
   };
 
@@ -918,7 +941,10 @@ export const App: React.FC = () => {
                   </button>
                   <button
                     className="btn btn-ghost"
-                    disabled={!displayTrace || playStepIndex >= displayTrace.steps.length - 1}
+                    disabled={
+                      (!displayTrace || playStepIndex >= displayTrace.steps.length - 1) &&
+                      !(activeSessionId && execStatus === 'waiting_input')
+                    }
                     onClick={stepForward}
                     title="Next step"
                   >
@@ -968,6 +994,16 @@ export const App: React.FC = () => {
                       ? `${playStepIndex + 1} / ${displayTrace.steps.length}`
                       : '0 / 0'}
                   </span>
+
+                  {activeSessionId && execStatus === 'waiting_input' && (
+                    <button
+                      className="btn btn-primary"
+                      style={{ height: 28, fontSize: 12 }}
+                      onClick={() => setShowInputModal(true)}
+                    >
+                      Enter Input
+                    </button>
+                  )}
 
                   <select
                     className="select"

@@ -401,7 +401,6 @@ int main() {
     title: 'Interactive Linked List Menu',
     category: 'Interactive',
     language: 'cpp',
-    stdin: '1\n10\n1\n20\n2\n30\n4\n0\n',
     code: `#include <iostream>
 #include <stack>
 using namespace std;
