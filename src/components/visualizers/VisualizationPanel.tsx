@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { SlidersHorizontal, CornerUpLeft, Repeat } from 'lucide-react';
+import { SlidersHorizontal, CornerUpLeft, Repeat, ChevronLeft, ChevronRight } from 'lucide-react';
 import type {
   DetectedStructure,
   FunctionFocusConfig,
@@ -37,6 +37,8 @@ interface Props {
   platformWarnings?: string[];
   limitations: string[];
   cursorNote?: string;
+  loopIteration?: { current: number; total: number } | null;
+  onStepLoopIteration?: (delta: -1 | 1) => void;
   onSelectView: (view: VisualizationKind) => void;
 }
 
@@ -69,6 +71,8 @@ export const VisualizationPanel: React.FC<Props> = ({
   platformWarnings = [],
   limitations,
   cursorNote,
+  loopIteration = null,
+  onStepLoopIteration,
   onSelectView,
 }) => {
   const [pinnedPositions, setPinnedPositions] = useState<Record<string, { x: number; y: number }>>({});
@@ -209,11 +213,53 @@ export const VisualizationPanel: React.FC<Props> = ({
           )}
         </div>
 
-        {cursorNote && vizMode === 'live' && (
-          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-            {cursorNote}
-          </span>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {loopIteration && loopIteration.total > 1 && onStepLoopIteration && (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                height: 30,
+                padding: '0 6px',
+                borderRadius: 6,
+                background: 'var(--bg-panel)',
+                border: '1px solid var(--border)',
+                fontSize: 12,
+              }}
+              title="Step through loop iterations at this line"
+            >
+              <span style={{ color: 'var(--text-secondary)', fontWeight: 500 }}>Iteration</span>
+              <button
+                className="btn btn-ghost"
+                style={{ height: 22, padding: '0 4px' }}
+                disabled={loopIteration.current <= 1}
+                onClick={() => onStepLoopIteration(-1)}
+                title="Previous iteration"
+              >
+                <ChevronLeft size={13} strokeWidth={1.75} />
+              </button>
+              <span className="mono" style={{ fontSize: 11.5, fontWeight: 600, minWidth: 38, textAlign: 'center' }}>
+                {loopIteration.current} / {loopIteration.total}
+              </span>
+              <button
+                className="btn btn-ghost"
+                style={{ height: 22, padding: '0 4px' }}
+                disabled={loopIteration.current >= loopIteration.total}
+                onClick={() => onStepLoopIteration(1)}
+                title="Next iteration"
+              >
+                <ChevronRight size={13} strokeWidth={1.75} />
+              </button>
+            </div>
+          )}
+
+          {cursorNote && vizMode === 'live' && (
+            <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              {cursorNote}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Clearly Labeled Generated Test Inputs & Current Call Strip in Function Focus Mode */}

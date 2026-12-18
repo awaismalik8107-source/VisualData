@@ -7,22 +7,21 @@ export interface CursorStateSelection {
   status: 'exact' | 'nearest' | 'unexecuted' | 'latest' | 'empty';
   occurrence?: number;
   totalOccurrences?: number;
+  occurrenceStepIndices?: number[];
   note?: string;
 }
 
 /**
  * Selects the most relevant recorded runtime step for Live Visualization
  * based on the user's current editor cursor line.
- *
- * - If cursorLine executed, returns the latest execution of cursorLine (with loop occurrence count).
- * - If cursorLine is blank/comment or after statements, returns the latest state up to cursorLine
- *   (avoiding jumping ahead to trailing `delete` statements at the end of main()).
- * - If cursorLine is inside a class/header before main(), shows the last state before trailing deletes.
+ * When a line executes multiple times (e.g. while/for loop), supports stepping
+ * through each iteration via `preferredOccurrence` (1-based).
  */
 export function selectCursorAwareStep(
   steps: TraceStep[],
   cursorLine: number,
-  sourceCode: string
+  sourceCode: string,
+  preferredOccurrence?: number | null
 ): CursorStateSelection {
   if (!steps || steps.length === 0) {
     return { step: null, stepIndex: 0, prevStep: null, status: 'empty' };
@@ -40,17 +39,22 @@ export function selectCursorAwareStep(
   }
 
   if (exactIndices.length > 0) {
-    const idx = exactIndices[exactIndices.length - 1];
+    const occ1Based =
+      preferredOccurrence && preferredOccurrence >= 1 && preferredOccurrence <= exactIndices.length
+        ? preferredOccurrence
+        : exactIndices.length;
+    const idx = exactIndices[occ1Based - 1];
     return {
       step: steps[idx],
       stepIndex: idx,
       prevStep: idx > 0 ? steps[idx - 1] : null,
       status: 'exact',
-      occurrence: exactIndices.length,
+      occurrence: occ1Based,
       totalOccurrences: exactIndices.length,
+      occurrenceStepIndices: exactIndices,
       note:
         exactIndices.length > 1
-          ? `Line ${cursorLine} · pass ${exactIndices.length} of ${exactIndices.length}`
+          ? `Line ${cursorLine} · iter ${occ1Based} of ${exactIndices.length}`
           : `Line ${cursorLine}`,
     };
   }

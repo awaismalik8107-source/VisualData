@@ -111,6 +111,7 @@ export const App: React.FC = () => {
   const [autoLive, setAutoLive] = useState<boolean>(true);
   const [debounceBaseMs, setDebounceBaseMs] = useState<number>(1100);
   const [cursorLine, setCursorLine] = useState<number>(19);
+  const [selectedOccurrence, setSelectedOccurrence] = useState<number | null>(null);
 
   // Independent Function Focus Mode
   const [functionFocus, setFunctionFocus] = useState<FunctionFocusConfig | null>(null);
@@ -176,9 +177,51 @@ export const App: React.FC = () => {
   const displayTrace = isStaleTrace ? lastValidTrace : trace;
 
   const cursorSelection = useMemo(
-    () => selectCursorAwareStep(displayTrace?.steps || [], cursorLine, code),
-    [displayTrace, cursorLine, code]
+    () => selectCursorAwareStep(displayTrace?.steps || [], cursorLine, code, selectedOccurrence),
+    [displayTrace, cursorLine, code, selectedOccurrence]
   );
+
+  // Compute loop iteration metadata for current line (works in both Live & Play modes!)
+  const loopIterationInfo = useMemo(() => {
+    const steps = displayTrace?.steps || [];
+    if (steps.length === 0) return null;
+    if (vizMode === 'live') {
+      if (cursorSelection.totalOccurrences && cursorSelection.totalOccurrences > 1) {
+        return {
+          current: cursorSelection.occurrence ?? cursorSelection.totalOccurrences,
+          total: cursorSelection.totalOccurrences,
+          indices: cursorSelection.occurrenceStepIndices || [],
+        };
+      }
+      return null;
+    }
+    // Play mode: find all occurrences of the current step's line
+    const curStep = steps[Math.min(playStepIndex, steps.length - 1)];
+    if (!curStep) return null;
+    const indices: number[] = [];
+    for (let i = 0; i < steps.length; i++) {
+      if (steps[i].line === curStep.line) indices.push(i);
+    }
+    if (indices.length <= 1) return null;
+    const pos = indices.indexOf(curStep.index);
+    return {
+      current: pos >= 0 ? pos + 1 : 1,
+      total: indices.length,
+      indices,
+    };
+  }, [displayTrace, vizMode, cursorSelection, playStepIndex]);
+
+  const handleStepLoopIteration = (delta: -1 | 1) => {
+    if (!loopIterationInfo) return;
+    const nextOcc = Math.min(loopIterationInfo.total, Math.max(1, loopIterationInfo.current + delta));
+    if (vizMode === 'live') {
+      setSelectedOccurrence(nextOcc);
+    } else {
+      setPlaying(false);
+      const targetStepIdx = loopIterationInfo.indices[nextOcc - 1];
+      if (targetStepIdx !== undefined) setPlayStepIndex(targetStepIdx);
+    }
+  };
 
   const activeStepIndex =
     vizMode === 'live'
@@ -1011,7 +1054,10 @@ export const App: React.FC = () => {
                     currentStep={currentStep}
                     staticAnalysis={staticAnalysis}
                     onChange={setCode}
-                    onCursorLineChange={setCursorLine}
+                    onCursorLineChange={(ln) => {
+                      setCursorLine(ln);
+                      setSelectedOccurrence(null);
+                    }}
                     onToggleBreakpoint={toggleBreakpoint}
                     onRunShortcut={() => executeTrace()}
                   />
@@ -1203,6 +1249,8 @@ export const App: React.FC = () => {
                 platformWarnings={displayTrace?.platformWarnings || []}
                 limitations={displayTrace?.limitations || []}
                 cursorNote={cursorSelection.note}
+                loopIteration={loopIterationInfo ? { current: loopIterationInfo.current, total: loopIterationInfo.total } : null}
+                onStepLoopIteration={handleStepLoopIteration}
                 onSelectView={setSelectedView}
               />
             </div>
