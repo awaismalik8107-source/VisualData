@@ -144,6 +144,7 @@ export interface TraceStep {
   index: number;
   line: number;
   functionName: string;
+  callNumber?: number;
   event: TraceEventMeta;
   explanation: string;
   stdout: string;
@@ -225,6 +226,7 @@ export interface DetectedFunctionInfo {
   params: FunctionParamInfo[];
   signature: string;
   line: number;
+  endLine: number;
   isOverloaded: boolean;
 }
 
@@ -243,6 +245,8 @@ export interface FunctionFocusConfig {
   functionName: string;
   className?: string;
   signature: string;
+  startLine?: number;
+  endLine?: number;
   preset: InputPreset;
   args: GeneratedArgInput[];
   repeatCount?: number;

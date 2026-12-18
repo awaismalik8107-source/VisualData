@@ -12,6 +12,7 @@ export interface CodeExample {
     | 'Graphs'
     | 'Recursion & DP'
     | 'Pointers & Memory'
+    | 'Interactive'
     | 'Python';
   language: SupportedLanguage;
   stdin?: string;
@@ -325,6 +326,176 @@ int main() {
 }`,
   },
   {
+    id: 'doubly-linked-list',
+    title: 'Doubly Linked List',
+    category: 'Linked Lists',
+    language: 'cpp',
+    code: `#include <iostream>
+using namespace std;
+
+struct DNode {
+    int data;
+    DNode* prev;
+    DNode* next;
+    DNode(int v) : data(v), prev(nullptr), next(nullptr) {}
+};
+
+void pushFront(DNode*& head, int val) {
+    DNode* node = new DNode(val);
+    node->next = head;
+    if (head != nullptr) {
+        head->prev = node;
+    }
+    head = node;
+}
+
+int main() {
+    DNode* head = nullptr;
+    pushFront(head, 30);
+    pushFront(head, 20);
+    pushFront(head, 10);
+
+    DNode* curr = head;
+    while (curr != nullptr) {
+        cout << curr->data << " <-> ";
+        curr = curr->next;
+    }
+    cout << "NULL" << endl;
+    return 0;
+}`,
+  },
+  {
+    id: 'circular-linked-list',
+    title: 'Circular Linked List',
+    category: 'Linked Lists',
+    language: 'cpp',
+    code: `#include <iostream>
+using namespace std;
+
+struct CNode {
+    int data;
+    CNode* next;
+    CNode(int v) : data(v), next(nullptr) {}
+};
+
+int main() {
+    CNode* head = new CNode(10);
+    CNode* second = new CNode(20);
+    CNode* tail = new CNode(30);
+
+    head->next = second;
+    second->next = tail;
+    tail->next = head;
+
+    CNode* curr = head;
+    for (int i = 0; i < 4; i++) {
+        cout << curr->data << " -> ";
+        curr = curr->next;
+    }
+    cout << "..." << endl;
+    return 0;
+}`,
+  },
+  {
+    id: 'interactive-linked-list',
+    title: 'Interactive Linked List Menu',
+    category: 'Interactive',
+    language: 'cpp',
+    stdin: '1\n10\n1\n20\n2\n30\n4\n0\n',
+    code: `#include <iostream>
+#include <stack>
+using namespace std;
+
+struct Node {
+    int data;
+    Node* next;
+    Node(int v) : data(v), next(nullptr) {}
+};
+
+class LinkedList {
+private:
+    Node* head;
+
+public:
+    LinkedList() : head(nullptr) {}
+
+    void insertBeginning(int val) {
+        Node* temp = new Node(val);
+        temp->next = head;
+        head = temp;
+    }
+
+    void insertEnd(int val) {
+        Node* temp = new Node(val);
+        if (!head) {
+            head = temp;
+            return;
+        }
+        Node* curr = head;
+        while (curr->next != nullptr) {
+            curr = curr->next;
+        }
+        curr->next = temp;
+    }
+
+    void deleteByValue(int val) {
+        if (!head) return;
+        if (head->data == val) {
+            Node* del = head;
+            head = head->next;
+            delete del;
+            return;
+        }
+        Node* curr = head;
+        while (curr->next != nullptr && curr->next->data != val) {
+            curr = curr->next;
+        }
+        if (curr->next != nullptr) {
+            Node* del = curr->next;
+            curr->next = del->next;
+            delete del;
+        }
+    }
+
+    void display() {
+        Node* curr = head;
+        while (curr != nullptr) {
+            cout << curr->data << " -> ";
+            curr = curr->next;
+        }
+        cout << "NULL" << endl;
+    }
+};
+
+int main() {
+    LinkedList list;
+    int choice = -1;
+    while (choice != 0) {
+        cout << "1.InsertBeg 2.InsertEnd 3.Delete 4.Display 0.Exit\\nChoice: ";
+        if (!(cin >> choice)) break;
+        if (choice == 1) {
+            int val;
+            cout << "Enter value to insert: ";
+            cin >> val;
+            list.insertBeginning(val);
+        } else if (choice == 2) {
+            int val;
+            cout << "Enter value for end: ";
+            cin >> val;
+            list.insertEnd(val);
+        } else if (choice == 3) {
+            int val;
+            cout << "Enter value to delete: ";
+            cin >> val;
+            list.deleteByValue(val);
+        } else if (choice == 4) {
+            list.display();
+        }
+    }
+    return 0;
+}`,
+  },
+  {
     id: 'stack-queue',
     title: 'Stack, Queue & Priority Queue',
     category: 'Stacks & Queues',
@@ -499,6 +670,38 @@ int main() {
         heapify(heap, n, i);
     }
     cout << "Max element: " << heap[0] << endl;
+    return 0;
+}`,
+  },
+  {
+    id: 'min-heap-ops',
+    title: 'Min-Heap Operations',
+    category: 'Trees & Heaps',
+    language: 'cpp',
+    code: `#include <iostream>
+#include <vector>
+#include <algorithm>
+using namespace std;
+
+void heapifyMin(vector<int>& heap, int n, int i) {
+    int smallest = i;
+    int left = 2 * i + 1;
+    int right = 2 * i + 2;
+    if (left < n && heap[left] < heap[smallest]) smallest = left;
+    if (right < n && heap[right] < heap[smallest]) smallest = right;
+    if (smallest != i) {
+        swap(heap[i], heap[smallest]);
+        heapifyMin(heap, n, smallest);
+    }
+}
+
+int main() {
+    vector<int> heap = {20, 15, 8, 10, 5, 7, 12};
+    int n = heap.size();
+    for (int i = n / 2 - 1; i >= 0; i--) {
+        heapifyMin(heap, n, i);
+    }
+    cout << "Min element: " << heap[0] << endl;
     return 0;
 }`,
   },

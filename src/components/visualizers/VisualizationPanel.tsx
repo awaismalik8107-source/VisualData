@@ -200,7 +200,7 @@ export const VisualizationPanel: React.FC<Props> = ({
 
               <button className="btn btn-ghost" onClick={onExitFunctionFocus}>
                 <CornerUpLeft size={13} strokeWidth={1.75} />
-                Return to Program
+                Exit Function Focus
               </button>
             </>
           )}
@@ -213,8 +213,8 @@ export const VisualizationPanel: React.FC<Props> = ({
         )}
       </div>
 
-      {/* Clearly Labeled Generated Test Inputs Strip in Function Focus Mode */}
-      {functionFocus && functionFocus.args.length > 0 && (
+      {/* Clearly Labeled Generated Test Inputs & Current Call Strip in Function Focus Mode */}
+      {functionFocus && (functionFocus.args.length > 0 || (functionFocus.repeatCount ?? 1) > 1) && (
         <div
           style={{
             display: 'flex',
@@ -228,23 +228,42 @@ export const VisualizationPanel: React.FC<Props> = ({
             fontSize: 12,
           }}
         >
-          <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>Test Inputs:</span>
-          {functionFocus.args.map((a, i) => (
+          {(functionFocus.repeatCount ?? 1) > 1 && (
             <span
-              key={`${a.paramName}-${i}`}
-              className="mono"
               style={{
                 fontSize: 11.5,
+                fontWeight: 600,
                 padding: '2px 8px',
                 borderRadius: 5,
-                background: 'var(--bg-surface)',
-                border: '1px solid var(--border)',
+                background: 'var(--bg-elevated)',
+                border: '1px solid var(--border-strong)',
                 color: 'var(--text-primary)',
               }}
             >
-              {a.paramName} = {a.value || 'empty'}
+              Call {step?.callNumber ?? 1} of {functionFocus.repeatCount}
             </span>
-          ))}
+          )}
+          {functionFocus.args.length > 0 && (
+            <>
+              <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>Test Inputs:</span>
+              {functionFocus.args.map((a, i) => (
+                <span
+                  key={`${a.paramName}-${i}`}
+                  className="mono"
+                  style={{
+                    fontSize: 11.5,
+                    padding: '2px 8px',
+                    borderRadius: 5,
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  {a.paramName} = {a.value || 'empty'}
+                </span>
+              ))}
+            </>
+          )}
         </div>
       )}
 

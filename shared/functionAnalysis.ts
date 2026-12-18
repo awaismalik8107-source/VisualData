@@ -89,6 +89,20 @@ export function parseParamList(rawParams: string): FunctionParamInfo[] {
   return out;
 }
 
+function findBlockEndLine(lines: string[], startIdx: number): number {
+  let depth = 0;
+  let started = false;
+  for (let k = startIdx; k < lines.length; k++) {
+    const t = lines[k].replace(/\/\/.*$/, '');
+    const opens = (t.match(/\{/g) || []).length;
+    const closes = (t.match(/\}/g) || []).length;
+    if (opens > 0) started = true;
+    depth += opens - closes;
+    if (started && depth <= 0) return k + 1;
+  }
+  return startIdx + 1;
+}
+
 export function extractClassesAndFunctions(source: string): {
   classes: ParsedClassMeta[];
   functions: DetectedFunctionInfo[];
@@ -157,6 +171,7 @@ export function extractClassesAndFunctions(source: string): {
                     params,
                     signature: sig,
                     line: lNo,
+                    endLine: findBlockEndLine(lines, j),
                   });
                 }
               } else if (l.endsWith(';') && !l.includes('(') && !/^(using|typedef|friend|static)\b/.test(l)) {
@@ -214,6 +229,7 @@ export function extractClassesAndFunctions(source: string): {
             params,
             signature: sig,
             line: lineNo,
+            endLine: findBlockEndLine(lines, i),
           });
         }
       }

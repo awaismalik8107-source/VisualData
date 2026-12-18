@@ -593,11 +593,23 @@ export async function executeCpp(req: ExecuteRequest): Promise<TraceResponse> {
 
     const traceProcStart = Date.now();
     const sourceLines = req.code.replace(/\r\n/g, '\n').split('\n');
+    const targetFullName = req.functionFocus
+      ? req.functionFocus.className
+        ? `${req.functionFocus.className}::${req.functionFocus.functionName}`
+        : req.functionFocus.functionName
+      : null;
+
+    let callCounter = 0;
     const filteredSteps =
       req.functionFocus && rawSteps.some((s) => s.line <= sourceLines.length)
         ? rawSteps
             .filter((s) => s.line <= sourceLines.length)
-            .map((s, idx) => ({ ...s, index: idx }))
+            .map((s, idx) => {
+              if (s.event.kind === 'call' && s.functionName === targetFullName && s.callStack.length <= 2) {
+                callCounter++;
+              }
+              return { ...s, index: idx, callNumber: callCounter || 1 };
+            })
         : rawSteps;
     const enriched = enrichTraceSteps(filteredSteps, sourceLines);
     const traceProcessMs = Date.now() - traceProcStart;

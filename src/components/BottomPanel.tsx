@@ -18,6 +18,11 @@ interface Props {
   currentStepIndex: number;
   stdin: string;
   onStdinChange: (val: string) => void;
+  waitingForInput?: boolean;
+  sendingInput?: boolean;
+  inputHistory?: string[];
+  onSendTerminalInput?: (val: string) => void;
+  onStopSession?: () => void;
   watchlist: string[];
   onAddWatch: (name: string) => void;
   onRemoveWatch: (name: string) => void;
@@ -59,6 +64,11 @@ export const BottomPanel: React.FC<Props> = ({
   currentStepIndex,
   stdin,
   onStdinChange,
+  waitingForInput = false,
+  sendingInput = false,
+  inputHistory = [],
+  onSendTerminalInput,
+  onStopSession,
   watchlist,
   onAddWatch,
   onRemoveWatch,
@@ -72,6 +82,7 @@ export const BottomPanel: React.FC<Props> = ({
   onAskAssistant,
 }) => {
   const [watchInput, setWatchInput] = useState('');
+  const [termInput, setTermInput] = useState('');
   const [aiPrompt, setAiPrompt] = useState('');
   const [showAiSettings, setShowAiSettings] = useState(false);
 
@@ -111,24 +122,87 @@ export const BottomPanel: React.FC<Props> = ({
 
       <div className="pane-body">
         {activeTab === 'console' && (
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 280px', height: '100%', minHeight: 120 }}>
-            <div style={{ borderRight: '1px solid var(--border)', overflow: 'auto' }}>
-              <div style={{ padding: '6px 10px', fontSize: 11, color: 'var(--text-muted)', borderBottom: '1px solid var(--border)' }}>
-                Program Output (at current step)
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 260px', height: '100%', minHeight: 120 }}>
+            <div style={{ borderRight: '1px solid var(--border)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+              <div
+                style={{
+                  padding: '6px 12px',
+                  fontSize: 11.5,
+                  color: 'var(--text-secondary)',
+                  borderBottom: '1px solid var(--border)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                }}
+              >
+                <span>
+                  Terminal Output{' '}
+                  {waitingForInput && (
+                    <span style={{ color: 'var(--state-modified)', fontWeight: 600 }}>· Waiting for input</span>
+                  )}
+                </span>
+                {waitingForInput && onStopSession && (
+                  <button className="btn btn-ghost" style={{ height: 22, fontSize: 11 }} onClick={onStopSession}>
+                    Stop
+                  </button>
+                )}
               </div>
-              <pre className="console-box">
-                {currentStep ? currentStep.stdout || '(no output yet at this step)' : trace?.stdout || '(run program to see console output)'}
-              </pre>
+
+              <div style={{ flex: 1, overflow: 'auto' }}>
+                <pre className="console-box">
+                  {waitingForInput
+                    ? trace?.waitingPrompt ?? trace?.stdout ?? ''
+                    : currentStep
+                      ? currentStep.stdout || '(no output yet at this step)'
+                      : trace?.stdout || '(output will appear here)'}
+                </pre>
+                {inputHistory.length > 0 && (
+                  <div style={{ padding: '0 14px 8px', fontSize: 11, color: 'var(--text-muted)' }} className="mono">
+                    Entered inputs: {inputHistory.map((h) => `"${h}"`).join(', ')}
+                  </div>
+                )}
+              </div>
+
+              {waitingForInput && onSendTerminalInput && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (sendingInput) return;
+                    onSendTerminalInput(termInput);
+                    setTermInput('');
+                  }}
+                  style={{
+                    display: 'flex',
+                    gap: 6,
+                    padding: '6px 10px',
+                    borderTop: '1px solid var(--border)',
+                    background: 'var(--bg-surface)',
+                  }}
+                >
+                  <input
+                    className="select mono"
+                    style={{ flex: 1, height: 28 }}
+                    value={termInput}
+                    onChange={(e) => setTermInput(e.target.value)}
+                    disabled={sendingInput}
+                    placeholder="Enter input for program and press Enter..."
+                  />
+                  <button type="submit" className="btn btn-primary" style={{ height: 28 }} disabled={sendingInput}>
+                    {sendingInput ? 'Sending…' : 'Send'}
+                  </button>
+                </form>
+              )}
             </div>
+
             <div style={{ padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
-              <label style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 600 }}>
-                Standard Input (stdin)
+              <label style={{ fontSize: 11.5, color: 'var(--text-secondary)', fontWeight: 500 }}>
+                Preset Stdin (optional)
               </label>
               <textarea
                 className="stdin-input"
                 value={stdin}
                 onChange={(e) => onStdinChange(e.target.value)}
-                placeholder="Enter custom program input (passed to cin / input())..."
+                placeholder="Optional pre-filled inputs (leave empty for interactive terminal)..."
               />
             </div>
           </div>

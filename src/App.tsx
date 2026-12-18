@@ -93,8 +93,10 @@ export const App: React.FC = () => {
 
   // Independent Function Focus Mode
   const [functionFocus, setFunctionFocus] = useState<FunctionFocusConfig | null>(null);
+  const [expandFullCode, setExpandFullCode] = useState<boolean>(false);
   const [showFunctionPicker, setShowFunctionPicker] = useState<boolean>(false);
   const [showEditInputs, setShowEditInputs] = useState<boolean>(false);
+  const [inputHistory, setInputHistory] = useState<string[]>([]);
 
   // Workspace layout
   const [leftWidthPct, setLeftWidthPct] = useState<number>(46);
@@ -233,9 +235,18 @@ export const App: React.FC = () => {
         setTrace(data);
         if (data.status === 'waiting_input' && data.sessionId) {
           setActiveSessionId(data.sessionId);
-          setShowInputModal(true);
           setExecStatus('waiting_input');
+          setInputHistory([]);
           if (data.steps.length > 0) setLastValidTrace(data);
+          // LIVE mode: never auto-open input popup; keep input in bottom terminal
+          // PLAY mode: open popup only if waiting before any step or at playback frontier
+          if (vizMode === 'play') {
+            setShowInputModal(true);
+          } else {
+            setShowInputModal(false);
+            setBottomTab('console');
+            setBottomOpen(true);
+          }
         } else {
           setActiveSessionId(null);
           setShowInputModal(false);
@@ -288,6 +299,7 @@ export const App: React.FC = () => {
     if (!activeSessionId) return;
     setSendingInput(true);
     setExecStatus('running');
+    setInputHistory((prev) => [...prev, value]);
     try {
       const res = await fetch('/api/session/input', {
         method: 'POST',
@@ -301,6 +313,7 @@ export const App: React.FC = () => {
       if (data.status === 'waiting_input' && data.sessionId) {
         setActiveSessionId(data.sessionId);
         setExecStatus('waiting_input');
+        setShowInputModal(vizMode === 'play');
       } else {
         setActiveSessionId(null);
         setShowInputModal(false);
@@ -343,6 +356,9 @@ export const App: React.FC = () => {
         const next = prev + 1;
         if (next >= displayTrace.steps.length) {
           setPlaying(false);
+          if (activeSessionId && execStatus === 'waiting_input') {
+            setShowInputModal(true);
+          }
           return prev;
         }
         if (breakpoints.has(displayTrace.steps[next].line)) {
@@ -352,7 +368,7 @@ export const App: React.FC = () => {
       });
     }, speedMs);
     return () => window.clearInterval(timer);
-  }, [vizMode, playing, displayTrace, speedMs, breakpoints]);
+  }, [vizMode, playing, displayTrace, speedMs, breakpoints, activeSessionId, execStatus]);
 
   const handleSelectFunction = (fn: DetectedFunctionInfo) => {
     const args = generateTestInputsForFunction(fn, parsedClasses, 'normal');
@@ -361,10 +377,15 @@ export const App: React.FC = () => {
       functionName: fn.name,
       className: fn.className,
       signature: fn.signature,
+      startLine: fn.line,
+      endLine: fn.endLine,
       preset: 'normal',
       args,
+      repeatCount: 1,
+      repeatMode: 'persistent',
     };
     setFunctionFocus(nextFocus);
+    setExpandFullCode(false);
     setShowFunctionPicker(false);
     setSelectedView('auto');
     setCursorLine(fn.line + 1);
@@ -395,13 +416,16 @@ export const App: React.FC = () => {
 
   const handleExitFunctionFocus = () => {
     setFunctionFocus(null);
+    setExpandFullCode(false);
     executeTrace(null);
   };
 
   const switchVizMode = (nextMode: 'live' | 'play') => {
     setPlaying(false);
     setVizMode(nextMode);
-    if (nextMode === 'play') {
+    if (nextMode === 'live') {
+      setShowInputModal(false);
+    } else if (nextMode === 'play') {
       setPlayStepIndex(0);
       if (!displayTrace) executeTrace();
     }
@@ -802,8 +826,23 @@ export const App: React.FC = () => {
             <>
               <section className="pane" style={{ width: `${leftWidthPct}%` }}>
                 <div className="pane-header">
-                  <span>Source Code</span>
-                  <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>Line {cursorLine}</span>
+                  <span>
+                    {functionFocus
+                      ? `Focused: ${functionFocus.className ? `${functionFocus.className}::` : ''}${functionFocus.functionName}()`
+                      : 'Source Code'}
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    {functionFocus && (
+                      <button
+                        className="btn btn-ghost"
+                        style={{ height: 24, fontSize: 11.5 }}
+                        onClick={() => setExpandFullCode((e) => !e)}
+                      >
+                        {expandFullCode ? 'Collapse Unrelated' : 'Show Full Program'}
+                      </button>
+                    )}
+                    <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>Line {cursorLine}</span>
+                  </div>
                 </div>
                 <div className="pane-body">
                   <CodeEditor
@@ -812,6 +851,12 @@ export const App: React.FC = () => {
                     theme={theme}
                     activeLine={activeLine}
                     errorLine={errorLine}
+                    focusRange={
+                      functionFocus && !expandFullCode && functionFocus.startLine && functionFocus.endLine
+                        ? { startLine: functionFocus.startLine, endLine: functionFocus.endLine }
+                        : null
+                    }
+                    onExpandFullCode={() => setExpandFullCode(true)}
                     breakpoints={breakpoints}
                     diagnostics={trace?.diagnostics || []}
                     currentStep={currentStep}
@@ -1025,6 +1070,11 @@ export const App: React.FC = () => {
                     currentStepIndex={activeStepIndex}
                     stdin={stdin}
                     onStdinChange={setStdin}
+                    waitingForInput={execStatus === 'waiting_input' && Boolean(activeSessionId)}
+                    sendingInput={sendingInput}
+                    inputHistory={inputHistory}
+                    onSendTerminalInput={handleSendInteractiveInput}
+                    onStopSession={handleStopInteractiveSession}
                     watchlist={watchlist}
                     onAddWatch={(name) => setWatchlist((w) => (w.includes(name) ? w : [...w, name]))}
                     onRemoveWatch={(name) => setWatchlist((w) => w.filter((x) => x !== name))}
@@ -1118,7 +1168,7 @@ export const App: React.FC = () => {
         )}
       </div>
 
-      {showInputModal && activeSessionId && (
+      {vizMode === 'play' && showInputModal && activeSessionId && (
         <InteractiveInputModal
           outputText={trace?.waitingPrompt ?? trace?.stdout ?? ''}
           sending={sendingInput}

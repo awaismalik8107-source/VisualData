@@ -3,6 +3,7 @@ import { EditorState, StateEffect, StateField, RangeSet } from '@codemirror/stat
 import {
   EditorView,
   Decoration,
+  WidgetType,
   GutterMarker,
   gutter,
   hoverTooltip,
@@ -36,6 +37,8 @@ interface CodeEditorProps {
   theme: 'dark' | 'light';
   activeLine: number | null;
   errorLine: number | null;
+  focusRange?: { startLine: number; endLine: number } | null;
+  onExpandFullCode?: () => void;
   breakpoints: Set<number>;
   diagnostics: CompilerDiagnostic[];
   currentStep: TraceStep | null;
@@ -48,6 +51,69 @@ interface CodeEditorProps {
 
 const setActiveLineEffect = StateEffect.define<{ active: number | null; error: number | null }>();
 const setBreakpointsEffect = StateEffect.define<number[]>();
+const setFocusRangeEffect = StateEffect.define<{ startLine: number; endLine: number } | null>();
+
+class CollapsedRegionWidget extends WidgetType {
+  constructor(readonly fromLine: number, readonly toLine: number, readonly onExpand?: () => void) {
+    super();
+  }
+  eq(other: CollapsedRegionWidget) {
+    return this.fromLine === other.fromLine && this.toLine === other.toLine;
+  }
+  toDOM() {
+    const el = document.createElement('div');
+    el.style.cssText =
+      'padding:2px 10px;margin:2px 0;font-family:var(--font-ui);font-size:11.5px;color:var(--text-muted);background:var(--bg-surface);border:1px dashed var(--border-strong);border-radius:5px;cursor:pointer;display:inline-block;';
+    el.textContent = `⋯ Lines ${this.fromLine}–${this.toLine} collapsed in Function Focus (click to view full program) ⋯`;
+    el.onclick = () => this.onExpand?.();
+    return el;
+  }
+}
+
+function createFocusField(onExpandRef: React.MutableRefObject<(() => void) | undefined>) {
+  return StateField.define({
+    create: () => Decoration.none,
+    update(deco, tr) {
+      let next = deco.map(tr.changes);
+      for (const e of tr.effects) {
+        if (e.is(setFocusRangeEffect)) {
+          const range = e.value;
+          if (!range) {
+            next = Decoration.none;
+            continue;
+          }
+          const totalLines = tr.state.doc.lines;
+          const startL = Math.max(1, Math.min(range.startLine, totalLines));
+          const endL = Math.max(startL, Math.min(range.endLine, totalLines));
+          const decos = [];
+          if (startL > 1) {
+            const from = tr.state.doc.line(1).from;
+            const to = tr.state.doc.line(startL - 1).to;
+            decos.push(
+              Decoration.replace({
+                widget: new CollapsedRegionWidget(1, startL - 1, () => onExpandRef.current?.()),
+                block: true,
+              }).range(from, to)
+            );
+          }
+          if (endL < totalLines) {
+            const from = tr.state.doc.line(endL + 1).from;
+            const to = tr.state.doc.line(totalLines).to;
+            decos.push(
+              Decoration.replace({
+                widget: new CollapsedRegionWidget(endL + 1, totalLines, () => onExpandRef.current?.()),
+                block: true,
+              }).range(from, to)
+            );
+          }
+          next = Decoration.set(decos);
+        }
+      }
+      return next;
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
+}
 
 class BreakpointMarker extends GutterMarker {
   toDOM() {
@@ -228,6 +294,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   theme,
   activeLine,
   errorLine,
+  focusRange = null,
+  onExpandFullCode,
   breakpoints,
   diagnostics,
   currentStep,
@@ -243,6 +311,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const onCursorRef = useRef(onCursorLineChange);
   const onToggleBpRef = useRef(onToggleBreakpoint);
   const onRunRef = useRef(onRunShortcut);
+  const onExpandRef = useRef(onExpandFullCode);
   const stepRef = useRef(currentStep);
   const analysisRef = useRef(staticAnalysis);
 
@@ -250,6 +319,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onCursorRef.current = onCursorLineChange;
   onToggleBpRef.current = onToggleBreakpoint;
   onRunRef.current = onRunShortcut;
+  onExpandRef.current = onExpandFullCode;
   stepRef.current = currentStep;
   analysisRef.current = staticAnalysis;
 
@@ -394,11 +464,14 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           : undefined,
     });
 
+    const focusField = createFocusField(onExpandRef);
+
     const state = EditorState.create({
       doc: code,
       extensions: [
         breakpointField,
         execLineField,
+        focusField,
         bpGutter,
         lineNumbers(),
         foldGutter(),
@@ -476,6 +549,20 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       });
     }
   }, [activeLine, errorLine]);
+
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: setFocusRangeEffect.of(focusRange),
+    });
+    if (focusRange && focusRange.startLine >= 1 && focusRange.startLine <= view.state.doc.lines) {
+      const pos = view.state.doc.line(focusRange.startLine).from;
+      view.dispatch({
+        effects: EditorView.scrollIntoView(pos, { y: 'start' }),
+      });
+    }
+  }, [focusRange]);
 
   useEffect(() => {
     const view = viewRef.current;
