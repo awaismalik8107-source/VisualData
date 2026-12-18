@@ -106,7 +106,10 @@ export function isVercelSandboxAvailable(): boolean {
  * via @vercel/sandbox with network access completely denied (`networkPolicy: 'deny-all'`),
  * zero server secrets injected, and strict CPU/memory/time limits.
  */
-export async function executeCppInVercelSandbox(req: ExecuteRequest): Promise<TraceResponse> {
+export async function executeCppInVercelSandbox(
+  req: ExecuteRequest,
+  interactiveStopOnEof = false
+): Promise<TraceResponse> {
   const maxSteps = Math.min(Math.max(req.maxSteps ?? 1500, 50), 6000);
   const timeoutMs = Math.min(Math.max(req.timeoutMs ?? 5000, 500), 10_000);
 
@@ -202,13 +205,17 @@ export async function executeCppInVercelSandbox(req: ExecuteRequest): Promise<Tr
     let timedOut = false;
     let runStdout = '';
     try {
+      const runEnv: Record<string, string> = {
+        CODETRACE_TRACE_FILE: '/tmp/ct/trace.ndjson',
+        CODETRACE_MAX_STEPS: String(maxSteps),
+      };
+      if (interactiveStopOnEof) {
+        runEnv.CODETRACE_INTERACTIVE_STOP_ON_EOF = '1';
+      }
       const runRes = await job.runCommand({
         cmd: 'sh',
         args: ['-c', 'ulimit -v 262144; ulimit -f 4096; ulimit -u 64; /tmp/ct/program < /tmp/ct/stdin.txt'],
-        env: {
-          CODETRACE_TRACE_FILE: '/tmp/ct/trace.ndjson',
-          CODETRACE_MAX_STEPS: String(maxSteps),
-        },
+        env: runEnv,
         timeoutMs,
       });
       runStdout = await runRes.stdout();
@@ -221,6 +228,8 @@ export async function executeCppInVercelSandbox(req: ExecuteRequest): Promise<Tr
     let runtimeError: RuntimeErrorInfo | undefined;
     let memoryLeaks: MemoryLeakWarning[] = [];
     let traceStdout = runStdout;
+    let waitingForInput = false;
+    let waitingPrompt = '';
     let truncated = false;
 
     const traceBuf = await job.readFileToBuffer({ path: '/tmp/ct/trace.ndjson' }).catch(() => null);
@@ -243,6 +252,10 @@ export async function executeCppInVercelSandbox(req: ExecuteRequest): Promise<Tr
               changedVariables: [],
               stats: rec.stats,
             });
+          } else if (rec.record === 'waiting_input') {
+            waitingForInput = true;
+            waitingPrompt = rec.stdout ?? traceStdout;
+            traceStdout = waitingPrompt;
           } else if (rec.record === 'runtime_error') {
             if (rec.type === 'infinite_loop') truncated = true;
             runtimeError = {
@@ -283,11 +296,14 @@ export async function executeCppInVercelSandbox(req: ExecuteRequest): Promise<Tr
       ok: true,
       language: 'cpp',
       compiler: 'Vercel Sandbox (g++ C++20)',
+      status: waitingForInput ? 'waiting_input' : runtimeError ? 'failed' : 'completed',
+      sessionId: waitingForInput ? 'vercel-stateless' : undefined,
+      waitingPrompt: waitingForInput ? waitingPrompt : undefined,
       compileTimeMs,
       executionTimeMs,
       diagnostics: [],
       runtimeError,
-      memoryLeaks,
+      memoryLeaks: waitingForInput ? [] : memoryLeaks,
       danglingWarnings: enriched.danglingWarnings,
       stdout: traceStdout,
       steps: enriched.steps,

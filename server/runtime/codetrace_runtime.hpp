@@ -149,14 +149,21 @@ class CoutCaptureBuf : public std::streambuf {
 
 class CinInterceptBuf : public std::streambuf {
  public:
-  CinInterceptBuf(std::streambuf* orig, std::function<void()> onNeedInput)
-      : orig_(orig), onNeedInput_(std::move(onNeedInput)) {}
+  CinInterceptBuf(std::streambuf* orig, std::function<void()> onNeedInput, bool stopOnEof = false)
+      : orig_(orig), onNeedInput_(std::move(onNeedInput)), stopOnEof_(stopOnEof) {}
 
  protected:
   int underflow() override {
     if (gptr() < egptr()) return traits_type::to_int_type(*gptr());
-    if (onNeedInput_) onNeedInput_();
     if (!orig_) return traits_type::eof();
+    if (stopOnEof_) {
+      if (orig_->sgetc() == traits_type::eof()) {
+        if (onNeedInput_) onNeedInput_();
+        std::_Exit(0);
+      }
+    } else {
+      if (onNeedInput_) onNeedInput_();
+    }
     lineBuf_.clear();
     int ch = orig_->sbumpc();
     if (ch == traits_type::eof()) return traits_type::eof();
@@ -173,6 +180,7 @@ class CinInterceptBuf : public std::streambuf {
  private:
   std::streambuf* orig_;
   std::function<void()> onNeedInput_;
+  bool stopOnEof_ = false;
   std::string lineBuf_;
 };
 
@@ -199,9 +207,11 @@ class Runtime {
     captureBuf_ = std::make_unique<CoutCaptureBuf>(origCout_, &stdoutAcc_);
     std::cout.rdbuf(captureBuf_.get());
     const char* interactiveEnv = std::getenv("CODETRACE_INTERACTIVE");
-    if (interactiveEnv && std::strcmp(interactiveEnv, "1") == 0) {
+    const char* stopOnEofEnv = std::getenv("CODETRACE_INTERACTIVE_STOP_ON_EOF");
+    bool isStopOnEof = stopOnEofEnv && std::strcmp(stopOnEofEnv, "1") == 0;
+    if ((interactiveEnv && std::strcmp(interactiveEnv, "1") == 0) || isStopOnEof) {
       origCin_ = std::cin.rdbuf();
-      cinBuf_ = std::make_unique<CinInterceptBuf>(origCin_, [this]() { emitWaitingInput(); });
+      cinBuf_ = std::make_unique<CinInterceptBuf>(origCin_, [this]() { emitWaitingInput(); }, isStopOnEof);
       std::cin.rdbuf(cinBuf_.get());
     }
     installCrashHandlers();

@@ -209,11 +209,11 @@ app.post('/api/session/start', executionGuard, async (req, res) => {
       return;
     }
   }
-  // On stateless Vercel serverless without remote runner, fall back to standard sandbox execution
+  // On Vercel Sandbox, run in interactive stop-on-EOF mode so movable input popup works natively!
   const body = req.body as ExecuteRequest;
   if (body.language === 'cpp' && isVercelSandboxAvailable()) {
     try {
-      res.json(await executeCppInVercelSandbox(body));
+      res.json(await executeCppInVercelSandbox(body, true));
       return;
     } catch (err) {
       res.status(500).json({
@@ -228,16 +228,43 @@ app.post('/api/session/start', executionGuard, async (req, res) => {
   res.json(await executeCpp(body));
 });
 
-app.post('/api/session/input', async (req, res) => {
+app.post('/api/session/input', executionGuard, async (req, res) => {
   if (REMOTE_RUNNER) {
     res.json(await proxyToRunner('/api/session/input', req.body));
     return;
+  }
+  const { code, language, inputs, maxSteps, timeoutMs } = req.body as {
+    code?: string;
+    language?: ExecuteRequest['language'];
+    inputs?: string[];
+    maxSteps?: number;
+    timeoutMs?: number;
+  };
+  if (code && language === 'cpp' && isVercelSandboxAvailable()) {
+    try {
+      const combinedStdin = Array.isArray(inputs) && inputs.length > 0 ? inputs.join('\n') + '\n' : '';
+      res.json(
+        await executeCppInVercelSandbox(
+          { code, language: 'cpp', stdin: combinedStdin, maxSteps, timeoutMs },
+          true
+        )
+      );
+      return;
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        status: 'failed',
+        errorCategory: 'backend',
+        diagnostics: [{ line: 1, column: 1, severity: 'error', message: String(err) }],
+      });
+      return;
+    }
   }
   res.status(400).json({
     ok: false,
     status: 'failed',
     errorCategory: 'unsupported',
-    diagnostics: [{ line: 1, column: 1, severity: 'error', message: 'Live streaming stdin requires a persistent runner (local or CODETRACE_RUNNER_URL).' }],
+    diagnostics: [{ line: 1, column: 1, severity: 'error', message: 'Interactive input requires Vercel Sandbox or a persistent runner.' }],
   });
 });
 

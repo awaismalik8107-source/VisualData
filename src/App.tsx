@@ -292,12 +292,21 @@ export const App: React.FC = () => {
     if (!activeSessionId) return;
     setSendingInput(true);
     setExecStatus('running');
-    setInputHistory((prev) => [...prev, value]);
+    const nextHistory = [...inputHistory, value];
+    setInputHistory(nextHistory);
     try {
       const res = await fetch('/api/session/input', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId: activeSessionId, input: value }),
+        body: JSON.stringify({
+          sessionId: activeSessionId,
+          input: value,
+          code,
+          language,
+          inputs: nextHistory,
+          maxSteps,
+          timeoutMs,
+        }),
       });
       const data = (await res.json()) as TraceResponse;
       setTrace(data);
