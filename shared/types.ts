@@ -1,0 +1,218 @@
+export type SupportedLanguage = 'cpp' | 'python' | 'javascript';
+
+export type AssistantMode = 'practice' | 'assisted' | 'learning';
+
+export type VisualizationKind =
+  | 'auto'
+  | 'array'
+  | 'linked-list'
+  | 'tree'
+  | 'graph'
+  | 'stack-queue'
+  | 'dp-table'
+  | 'recursion'
+  | 'memory';
+
+export interface CompilerDiagnostic {
+  line: number;
+  column: number;
+  severity: 'error' | 'warning' | 'note';
+  message: string;
+  suggestion?: string;
+}
+
+export interface RuntimeErrorInfo {
+  type:
+    | 'null_dereference'
+    | 'out_of_bounds'
+    | 'division_by_zero'
+    | 'stack_overflow'
+    | 'infinite_loop'
+    | 'timeout'
+    | 'memory_leak'
+    | 'dangling_pointer'
+    | 'runtime_error';
+  message: string;
+  line: number;
+  functionName?: string;
+  address?: string;
+  explanation: string;
+}
+
+export interface TracedValue {
+  kind:
+    | 'primitive'
+    | 'string'
+    | 'pointer'
+    | 'array'
+    | 'matrix'
+    | 'struct'
+    | 'container'
+    | 'unknown';
+  type: string;
+  value: unknown;
+  address?: string;
+  pointsTo?: string | null;
+  dangling?: boolean;
+  containerKind?: 'vector' | 'stack' | 'queue' | 'priority_queue' | 'list' | 'set' | 'map' | 'pair';
+  fields?: Record<string, TracedValue>;
+  elements?: TracedValue[];
+}
+
+export interface VariableSnapshot {
+  name: string;
+  type: string;
+  address: string;
+  value: TracedValue;
+  isParam?: boolean;
+  changed?: boolean;
+}
+
+export interface StackFrameSnapshot {
+  id: number;
+  functionName: string;
+  callLine: number;
+  activeLine: number;
+  depth: number;
+  variables: VariableSnapshot[];
+  returnValue?: TracedValue;
+}
+
+export interface HeapBlockSnapshot {
+  address: string;
+  type: string;
+  size: number;
+  freed: boolean;
+  allocatedAtLine: number;
+  freedAtLine?: number;
+  value?: TracedValue;
+}
+
+export interface TraceEventMeta {
+  kind:
+    | 'step'
+    | 'call'
+    | 'return'
+    | 'assign'
+    | 'compare'
+    | 'swap'
+    | 'alloc'
+    | 'free'
+    | 'output'
+    | 'error';
+  detail?: string;
+  comparedIndices?: number[];
+  swappedIndices?: number[];
+  activeIndices?: number[];
+  targetVariable?: string;
+}
+
+export interface TraceStep {
+  index: number;
+  line: number;
+  functionName: string;
+  event: TraceEventMeta;
+  explanation: string;
+  stdout: string;
+  callStack: StackFrameSnapshot[];
+  globals: VariableSnapshot[];
+  heap: HeapBlockSnapshot[];
+  changedVariables: string[];
+  stats: ExecutionStats;
+}
+
+export interface ExecutionStats {
+  steps: number;
+  comparisons: number;
+  assignments: number;
+  swaps: number;
+  functionCalls: number;
+  currentDepth: number;
+  maxDepth: number;
+  heapAllocations: number;
+  heapFrees: number;
+  liveHeapBytes: number;
+  peakHeapBytes: number;
+}
+
+export interface MemoryLeakWarning {
+  address: string;
+  type: string;
+  size: number;
+  allocatedAtLine: number;
+}
+
+export interface DetectedStructure {
+  kind: Exclude<VisualizationKind, 'auto'>;
+  confidence: number;
+  primaryVariable?: string;
+  label: string;
+  details?: string;
+}
+
+export interface TraceResponse {
+  ok: boolean;
+  language: SupportedLanguage;
+  compiler?: string;
+  compileTimeMs: number;
+  executionTimeMs: number;
+  diagnostics: CompilerDiagnostic[];
+  runtimeError?: RuntimeErrorInfo;
+  memoryLeaks: MemoryLeakWarning[];
+  danglingWarnings: Array<{ step: number; line: number; variable: string; address: string }>;
+  stdout: string;
+  steps: TraceStep[];
+  truncated: boolean;
+  detectedStructures: DetectedStructure[];
+  limitations: string[];
+}
+
+export interface ExecuteRequest {
+  code: string;
+  language: SupportedLanguage;
+  stdin?: string;
+  maxSteps?: number;
+  timeoutMs?: number;
+}
+
+export interface AIProviderConfig {
+  provider: 'none' | 'openai' | 'anthropic' | 'gemini' | 'ollama';
+  apiKey?: string;
+  baseUrl?: string;
+  model?: string;
+}
+
+export interface AIAssistRequest {
+  mode: AssistantMode;
+  language: SupportedLanguage;
+  code: string;
+  prompt?: string;
+  currentStep?: TraceStep | null;
+  diagnostics?: CompilerDiagnostic[];
+  runtimeError?: RuntimeErrorInfo | null;
+  stats?: ExecutionStats | null;
+  providerConfig?: AIProviderConfig;
+}
+
+export interface AISuggestion {
+  title: string;
+  description: string;
+  originalSnippet?: string;
+  replacementSnippet?: string;
+  line?: number;
+}
+
+export interface AIAssistResponse {
+  ok: boolean;
+  source: 'local-heuristic' | 'ai-provider';
+  mode: AssistantMode;
+  summary: string;
+  details: string[];
+  guidingQuestions?: string[];
+  complexity?: {
+    estimatedTime: string;
+    estimatedSpace: string;
+    note: string;
+  };
+  suggestions?: AISuggestion[];
+}
