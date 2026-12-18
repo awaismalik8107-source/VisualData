@@ -75,15 +75,36 @@ function looksIncompleteEdit(code: string): boolean {
   return false;
 }
 
+const WORKSPACE_STORAGE_KEY = 'codetrace_workspace_v1';
+
+interface SavedWorkspace {
+  code?: string;
+  language?: SupportedLanguage;
+  selectedExampleId?: string;
+  theme?: 'light' | 'dark';
+  fontSize?: number;
+  labelMode?: LabelDisplayMode;
+}
+
+function loadSavedWorkspace(): SavedWorkspace {
+  try {
+    return JSON.parse(localStorage.getItem(WORKSPACE_STORAGE_KEY) || '{}') as SavedWorkspace;
+  } catch {
+    return {};
+  }
+}
+
 export const App: React.FC = () => {
   const defaultExample = EXAMPLE_LIBRARY[0];
+  const saved = useMemo(() => loadSavedWorkspace(), []);
 
-  const [language, setLanguage] = useState<SupportedLanguage>(defaultExample.language);
-  const [selectedExampleId, setSelectedExampleId] = useState<string>(defaultExample.id);
-  const [code, setCode] = useState<string>(defaultExample.code);
+  const [language, setLanguage] = useState<SupportedLanguage>(saved.language || defaultExample.language);
+  const [selectedExampleId, setSelectedExampleId] = useState<string>(saved.selectedExampleId || defaultExample.id);
+  const [code, setCode] = useState<string>(saved.code ?? defaultExample.code);
   const [stdin, setStdin] = useState<string>('');
-  const [theme, setTheme] = useState<'light' | 'dark'>('light');
-  const [fontSize, setFontSize] = useState<number>(13);
+  const [theme, setTheme] = useState<'light' | 'dark'>(saved.theme || 'light');
+  const [fontSize, setFontSize] = useState<number>(saved.fontSize || 13);
+  const [pythonAvailable, setPythonAvailable] = useState<boolean>(true);
 
   // Two independent visualization modes: 'live' (default) vs 'play'
   const [vizMode, setVizMode] = useState<'live' | 'play'>('live');
@@ -110,7 +131,7 @@ export const App: React.FC = () => {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [showInputModal, setShowInputModal] = useState<boolean>(false);
   const [sendingInput, setSendingInput] = useState<boolean>(false);
-  const [labelMode, setLabelMode] = useState<LabelDisplayMode>('combined');
+  const [labelMode, setLabelMode] = useState<LabelDisplayMode>(saved.labelMode || 'combined');
   const [trace, setTrace] = useState<TraceResponse | null>(null);
   const [lastValidTrace, setLastValidTrace] = useState<TraceResponse | null>(null);
   const [playStepIndex, setPlayStepIndex] = useState<number>(0);
@@ -159,19 +180,45 @@ export const App: React.FC = () => {
     [displayTrace, cursorLine, code]
   );
 
-  const activeStepIndex = vizMode === 'live' ? cursorSelection.stepIndex : playStepIndex;
+  const activeStepIndex =
+    vizMode === 'live'
+      ? activeSessionId && displayTrace && displayTrace.steps.length > 0
+        ? displayTrace.steps.length - 1
+        : cursorSelection.stepIndex
+      : playStepIndex;
   const currentStep =
-    vizMode === 'live'
-      ? cursorSelection.step
-      : displayTrace && displayTrace.steps.length > 0
-        ? displayTrace.steps[Math.min(playStepIndex, displayTrace.steps.length - 1)]
-        : null;
+    displayTrace && displayTrace.steps.length > 0
+      ? displayTrace.steps[Math.min(activeStepIndex, displayTrace.steps.length - 1)]
+      : null;
   const prevStep =
-    vizMode === 'live'
-      ? cursorSelection.prevStep
-      : displayTrace && playStepIndex > 0 && playStepIndex < displayTrace.steps.length
-        ? displayTrace.steps[playStepIndex - 1]
-        : null;
+    displayTrace && activeStepIndex > 0 && activeStepIndex < displayTrace.steps.length
+      ? displayTrace.steps[activeStepIndex - 1]
+      : null;
+
+  // Auto-save workspace to localStorage so user code survives refresh
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        WORKSPACE_STORAGE_KEY,
+        JSON.stringify({ code, language, selectedExampleId, theme, fontSize, labelMode })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [code, language, selectedExampleId, theme, fontSize, labelMode]);
+
+  // Query backend /api/health to gate unavailable languages (e.g. Python on Vercel)
+  useEffect(() => {
+    fetch('/api/health')
+      .then((r) => r.json())
+      .then((h: { engines?: { python?: { available?: boolean } } }) => {
+        if (h?.engines?.python && h.engines.python.available === false) {
+          setPythonAvailable(false);
+          setLanguage((cur) => (cur === 'python' ? 'cpp' : cur));
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -237,9 +284,19 @@ export const App: React.FC = () => {
           setActiveSessionId(data.sessionId);
           setExecStatus('waiting_input');
           setInputHistory([]);
-          if (data.steps.length > 0) setLastValidTrace(data);
-          // Auto-appear movable input popup whenever execution requires user input
-          setShowInputModal(true);
+          if (data.steps.length > 0) {
+            setLastValidTrace(data);
+            setPlayStepIndex(data.steps.length - 1);
+          }
+          // Live Visualizer: inline terminal without automatic modal interruption
+          // Play Visualizer: open movable popup at input boundary
+          if (vizMode === 'play') {
+            setShowInputModal(true);
+          } else {
+            setShowInputModal(false);
+            setBottomTab('console');
+            setBottomOpen(true);
+          }
         } else {
           setActiveSessionId(null);
           setShowInputModal(false);
@@ -310,12 +367,16 @@ export const App: React.FC = () => {
       });
       const data = (await res.json()) as TraceResponse;
       setTrace(data);
-      if (data.steps.length > 0) setLastValidTrace(data);
+      if (data.steps.length > 0) {
+        setLastValidTrace(data);
+        // Synchronize playhead & visualizer immediately to latest runtime state
+        setPlayStepIndex(data.steps.length - 1);
+      }
 
       if (data.status === 'waiting_input' && data.sessionId) {
         setActiveSessionId(data.sessionId);
         setExecStatus('waiting_input');
-        setShowInputModal(true);
+        setShowInputModal(vizMode === 'play');
       } else {
         setActiveSessionId(null);
         setShowInputModal(false);
@@ -560,11 +621,18 @@ export const App: React.FC = () => {
   const handleSelectExample = (id: string) => {
     const ex = EXAMPLE_LIBRARY.find((e) => e.id === id);
     if (!ex) return;
+    // Clear previous example's trace immediately so old diagram never appears unlabeled next to new source
+    setTrace(null);
+    setLastValidTrace(null);
+    setActiveSessionId(null);
+    setShowInputModal(false);
+    setInputHistory([]);
     setSelectedExampleId(ex.id);
     setLanguage(ex.language);
     setCode(ex.code);
     setStdin(ex.stdin || '');
     setFunctionFocus(null);
+    setExpandFullCode(false);
     setSelectedView('auto');
     setPlayStepIndex(0);
     setPlaying(false);
@@ -674,7 +742,9 @@ export const App: React.FC = () => {
             }}
           >
             <option value="cpp">C++</option>
-            <option value="python">Python</option>
+            <option value="python" disabled={!pythonAvailable}>
+              {pythonAvailable ? 'Python' : 'Python (Local / Docker only)'}
+            </option>
           </select>
 
           <select

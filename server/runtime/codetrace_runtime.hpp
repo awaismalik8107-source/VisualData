@@ -354,6 +354,25 @@ class Runtime {
     }
   }
 
+  void registerUninit(const char* name, const char* typeName, const void* addr) {
+    init();
+    if (stack_.empty()) return;
+    auto& vars = stack_.back().vars;
+    for (auto& v : vars) {
+      if (v.name == name) return;
+    }
+    VarBinding vb;
+    vb.name = name;
+    vb.type = typeName ? typeName : "auto";
+    vb.addr = addr;
+    vb.isParam = false;
+    vb.serialize = [typeName]() -> std::string {
+      return std::string("{\"kind\":\"unknown\",\"type\":\"") + json_escape(typeName ? typeName : "auto") +
+             "\",\"value\":\"<uninitialized>\"}";
+    };
+    vars.push_back(std::move(vb));
+  }
+
   template <typename T>
   void registerVar(const char* name, const char* typeName, const T& ref, bool isParam = false) {
     init();
@@ -441,8 +460,8 @@ class Runtime {
   void emitStep(int line, const std::string& kind, const std::string& detail) {
     if (emitting_ || !traceFile_.is_open()) return;
     if (stats_.steps >= maxSteps_) {
-      emitRuntimeError("infinite_loop",
-                       "Execution stopped after reaching maximum trace step limit (" + std::to_string(maxSteps_) + "). Possible infinite loop.",
+      emitRuntimeError("trace_limit_reached",
+                       "Trace paused after reaching the configured step limit (" + std::to_string(maxSteps_) + "). Increase Max Trace Steps in Settings or check loop termination.",
                        line);
       emitSummary();
       traceFile_.flush();
@@ -920,6 +939,7 @@ std::string to_traced_json(const T& val) {
 #define CT_FUNC(name, line) ::ct::FrameScope _ct_scope_##__LINE__(name, line)
 #define CT_PARAM(var, typeStr) ::ct::Runtime::instance().registerVar(#var, typeStr, var, true)
 #define CT_VAR(var, typeStr) ::ct::Runtime::instance().registerVar(#var, typeStr, var, false)
+#define CT_UNINIT(var, typeStr) ::ct::Runtime::instance().registerUninit(#var, typeStr, static_cast<const void*>(&var))
 #define CT_MEMBER(var, typeStr) ::ct::Runtime::instance().registerVar(#var, typeStr, this->var, false)
 #define CT_WAIT_INPUT() ::ct::Runtime::instance().emitWaitingInput()
 #define CT_STEP(line, kind, detail) ::ct::Runtime::instance().step(line, kind, detail)

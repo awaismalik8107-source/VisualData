@@ -1,5 +1,6 @@
 import type {
   DetectedStructure,
+  FunctionFocusConfig,
   HeapBlockSnapshot,
   TraceStep,
   TracedValue,
@@ -41,6 +42,61 @@ function findChangedArrayIndices(prev?: TracedValue, curr?: TracedValue): number
     }
   }
   return changed;
+}
+
+/**
+ * Shared trace normalization used by local, Docker runner, and Vercel Sandbox engines:
+ * - Filters out synthetic harness frames/variables (`main` wrapper, `_ct_*` vars) in Function Focus Mode.
+ * - Assigns accurate 1-based `callNumber` for repeated function calls across ALL backends.
+ * - Enriches steps with variable diffs, symbolic origin labels, dangling warnings, and structure detection.
+ */
+export function normalizeAndEnrichTrace(
+  rawSteps: TraceStep[],
+  sourceLines: string[],
+  functionFocus?: FunctionFocusConfig | null
+): {
+  steps: TraceStep[];
+  danglingWarnings: Array<{ step: number; line: number; variable: string; address: string }>;
+  detectedStructures: DetectedStructure[];
+} {
+  let steps = rawSteps;
+
+  if (functionFocus && rawSteps.some((s) => s.line <= sourceLines.length)) {
+    const targetFullName = functionFocus.className
+      ? `${functionFocus.className}::${functionFocus.functionName}`
+      : functionFocus.functionName;
+    let callCounter = 0;
+
+    steps = rawSteps
+      .filter((s) => s.line <= sourceLines.length)
+      .map((s, idx) => {
+        // Strip synthetic harness `main` frame and internal `_ct_*` variables from user-facing stack
+        const cleanedStack = s.callStack
+          .filter((f) => !(f.functionName === 'main' && f.callLine > sourceLines.length))
+          .map((f, fIdx) => ({
+            ...f,
+            depth: fIdx + 1,
+            variables: f.variables.filter((v) => !v.name.startsWith('_ct_')),
+          }));
+
+        if (
+          s.event.kind === 'call' &&
+          s.functionName === targetFullName &&
+          cleanedStack.length <= 1
+        ) {
+          callCounter++;
+        }
+
+        return {
+          ...s,
+          index: idx,
+          callNumber: callCounter || 1,
+          callStack: cleanedStack.length > 0 ? cleanedStack : s.callStack,
+        };
+      });
+  }
+
+  return enrichTraceSteps(steps, sourceLines);
 }
 
 /**

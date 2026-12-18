@@ -12,7 +12,7 @@ import type {
   TraceStep,
 } from '../../shared/types.js';
 import { instrumentCpp } from './cppInstrumenter.js';
-import { enrichTraceSteps } from './traceAnalyzer.js';
+import { normalizeAndEnrichTrace } from './traceAnalyzer.js';
 import { buildFunctionFocusHarness } from './functionHarness.js';
 import {
   getCachedBinary,
@@ -559,7 +559,7 @@ export async function executeCpp(req: ExecuteRequest): Promise<TraceResponse> {
               stats: rec.stats,
             });
           } else if (rec.record === 'runtime_error') {
-            if (rec.type === 'infinite_loop') truncated = true;
+            if (rec.type === 'infinite_loop' || rec.type === 'trace_limit_reached') truncated = true;
             runtimeError = {
               type: rec.type || 'runtime_error',
               message: rec.message || 'Runtime error occurred',
@@ -593,25 +593,7 @@ export async function executeCpp(req: ExecuteRequest): Promise<TraceResponse> {
 
     const traceProcStart = Date.now();
     const sourceLines = req.code.replace(/\r\n/g, '\n').split('\n');
-    const targetFullName = req.functionFocus
-      ? req.functionFocus.className
-        ? `${req.functionFocus.className}::${req.functionFocus.functionName}`
-        : req.functionFocus.functionName
-      : null;
-
-    let callCounter = 0;
-    const filteredSteps =
-      req.functionFocus && rawSteps.some((s) => s.line <= sourceLines.length)
-        ? rawSteps
-            .filter((s) => s.line <= sourceLines.length)
-            .map((s, idx) => {
-              if (s.event.kind === 'call' && s.functionName === targetFullName && s.callStack.length <= 2) {
-                callCounter++;
-              }
-              return { ...s, index: idx, callNumber: callCounter || 1 };
-            })
-        : rawSteps;
-    const enriched = enrichTraceSteps(filteredSteps, sourceLines);
+    const enriched = normalizeAndEnrichTrace(rawSteps, sourceLines, req.functionFocus);
     const traceProcessMs = Date.now() - traceProcStart;
 
     const response: TraceResponse = {
@@ -619,6 +601,7 @@ export async function executeCpp(req: ExecuteRequest): Promise<TraceResponse> {
       language: 'cpp',
       compiler: compiled.compilerLabel,
       status: runtimeError ? 'failed' : 'completed',
+      exitCode: runResult.exitCode,
       platformWarnings: compiled.platformWarnings,
       timings: {
         instrumentMs: compiled.instrumentMs,

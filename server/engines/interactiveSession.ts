@@ -11,7 +11,7 @@ import type {
   TraceStep,
 } from '../../shared/types.js';
 import { compileCppToBinary } from './cppEngine.js';
-import { enrichTraceSteps } from './traceAnalyzer.js';
+import { normalizeAndEnrichTrace } from './traceAnalyzer.js';
 
 interface LiveSession {
   id: string;
@@ -137,12 +137,7 @@ function buildResponse(
   execMs: number,
   waitingPrompt?: string
 ): TraceResponse {
-  const filteredSteps =
-    s.functionFocus && s.rawSteps.some((st) => st.line <= s.sourceLines.length)
-      ? s.rawSteps.filter((st) => st.line <= s.sourceLines.length).map((st, idx) => ({ ...st, index: idx }))
-      : s.rawSteps;
-
-  const enriched = enrichTraceSteps(filteredSteps, s.sourceLines);
+  const enriched = normalizeAndEnrichTrace(s.rawSteps, s.sourceLines, s.functionFocus);
 
   return {
     ok: true,

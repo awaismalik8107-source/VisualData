@@ -243,27 +243,43 @@ export const VisualizationPanel: React.FC<Props> = ({
               Call {step?.callNumber ?? 1} of {functionFocus.repeatCount}
             </span>
           )}
-          {functionFocus.args.length > 0 && (
-            <>
-              <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>Test Inputs:</span>
-              {functionFocus.args.map((a, i) => (
-                <span
-                  key={`${a.paramName}-${i}`}
-                  className="mono"
-                  style={{
-                    fontSize: 11.5,
-                    padding: '2px 8px',
-                    borderRadius: 5,
-                    background: 'var(--bg-surface)',
-                    border: '1px solid var(--border)',
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  {a.paramName} = {a.value || 'empty'}
-                </span>
-              ))}
-            </>
-          )}
+          {functionFocus.args.length > 0 && (() => {
+            const curCallIdx = Math.max(0, (step?.callNumber ?? 1) - 1);
+            const activeArgs =
+              functionFocus.perCallArgs && functionFocus.perCallArgs[curCallIdx]
+                ? functionFocus.perCallArgs[curCallIdx]
+                : curCallIdx === 0
+                  ? functionFocus.args
+                  : functionFocus.args.map((arg) => {
+                      if (arg.kind === 'primitive' && /^-?\d+$/.test(arg.value.trim())) {
+                        const baseNum = Number(arg.value.trim());
+                        const stepVal = baseNum === 0 ? 10 : Math.max(5, Math.abs(baseNum));
+                        return { ...arg, value: String(baseNum + curCallIdx * stepVal) };
+                      }
+                      return arg;
+                    });
+            return (
+              <>
+                <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>Test Inputs:</span>
+                {activeArgs.map((a, i) => (
+                  <span
+                    key={`${a.paramName}-${i}`}
+                    className="mono"
+                    style={{
+                      fontSize: 11.5,
+                      padding: '2px 8px',
+                      borderRadius: 5,
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border)',
+                      color: 'var(--text-primary)',
+                    }}
+                  >
+                    {a.paramName} = {a.value || 'empty'}
+                  </span>
+                ))}
+              </>
+            );
+          })()}
         </div>
       )}
 

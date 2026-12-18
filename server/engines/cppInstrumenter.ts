@@ -638,6 +638,7 @@ export function instrumentCpp(source: string): InstrumentResult {
   let pendingForVars: Array<{ name: string; type: string }> = [];
   let pendingLoopStep: { lineNo: number; kind: string; detail: string } | null = null;
   let pendingMultiLineDecl: { vars: Array<{ name: string; type: string }>; targetDepth: number; lineNo: number } | null = null;
+  const uninitVars = new Map<string, string>();
 
   for (let idx = 0; idx < lines.length; idx++) {
     const line = lines[idx];
@@ -701,6 +702,32 @@ export function instrumentCpp(source: string): InstrumentResult {
         }
         braceDepth += opens - closes;
         continue;
+      }
+    }
+
+    // Detect compact single-line function definition: `int main() { int x = 5; return 0; }`
+    if (braceDepth === 0 && inStructDepth === -1 && !pendingFuncHeader) {
+      const compactFn = sTrim.match(
+        /^([A-Za-z_][A-Za-z0-9_:<>\s*&]*?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^;]*)\)\s*(const)?\s*\{(.+)\}\s*$/
+      );
+      if (compactFn && !CONTROL_KEYWORDS.has(compactFn[2]) && !sTrim.startsWith('using ') && !sTrim.startsWith('typedef ')) {
+        const returnType = compactFn[1].trim();
+        const fnName = compactFn[2].trim();
+        const params = parseParams(compactFn[3] || '');
+        const openIdx = line.text.indexOf('{');
+        const closeIdx = line.text.lastIndexOf('}');
+        if (openIdx !== -1 && closeIdx > openIdx) {
+          const headerPart = line.text.slice(0, openIdx + 1);
+          const innerBody = rewriteMemoryOps(line.text.slice(openIdx + 1, closeIdx), line.lineNo);
+          functions.push(fnName);
+          const paramHooks = params.map((p) => `CT_PARAM(${p.name}, "${escapeCppString(p.type)}");`).join(' ');
+          // Inject CT_STEP before `return` if present, or after body
+          const instrumentedBody = /\breturn\b/.test(innerBody)
+            ? innerBody.replace(/\breturn\b/, `CT_STEP(${line.lineNo}, "step", "Executed ${escapeCppString(fnName)}()"); return`)
+            : `${innerBody} CT_STEP(${line.lineNo}, "step", "Executed ${escapeCppString(fnName)}()");`;
+          out.push(`${headerPart} CT_FUNC("${escapeCppString(fnName)}", ${line.lineNo}); ${paramHooks} ${instrumentedBody} }`);
+          continue;
+        }
       }
     }
 
@@ -878,15 +905,32 @@ export function instrumentCpp(source: string): InstrumentResult {
         const prevIsBracelessCtrl =
           /^(if|else\s+if|for|while)\s*\(.*\)\s*$/.test(prevNonEmpty) || /^else\s*$/.test(prevNonEmpty);
 
+        const stepInfo = classifyStep(sTrim);
         if (prevIsBracelessCtrl) {
-          out.push(transformed);
+          // Wrap in a single compound block so unbraced loops/ifs trace every iteration safely
+          out.push(`{ ${transformed} CT_STEP(${line.lineNo}, "${stepInfo.kind}", "${escapeCppString(stepInfo.detail)}"); }`);
         } else {
           out.push(transformed);
           const decls = parseVarDeclNames(sTrim.slice(0, -1));
+          const isPrimitiveType = (t: string) => /^(?:unsigned\s+|signed\s+|long\s+|short\s+)*(int|long|short|double|float|char|bool)$/.test(t.trim());
+          const hasAnyInit = /[=({]/.test(sTrim);
           for (const d of decls) {
-            out.push(`  CT_VAR(${d.name}, "${escapeCppString(d.type)}");`);
+            if (!hasAnyInit && isPrimitiveType(d.type)) {
+              uninitVars.set(d.name, d.type);
+              out.push(`  CT_UNINIT(${d.name}, "${escapeCppString(d.type)}");`);
+            } else {
+              uninitVars.delete(d.name);
+              out.push(`  CT_VAR(${d.name}, "${escapeCppString(d.type)}");`);
+            }
           }
-          const stepInfo = classifyStep(sTrim);
+          // If a previously uninitialized variable is now assigned or read via cin, promote it to live CT_VAR
+          for (const [uName, uType] of Array.from(uninitVars.entries())) {
+            const assignedRe = new RegExp(`\\b${uName}\\s*(?:=|\\+=|-=|\\*=|\\/=|\\+\\+|--)|>>\\s*${uName}\\b`);
+            if (assignedRe.test(sTrim)) {
+              uninitVars.delete(uName);
+              out.push(`  CT_VAR(${uName}, "${escapeCppString(uType)}");`);
+            }
+          }
           out.push(`  CT_STEP(${line.lineNo}, "${stepInfo.kind}", "${escapeCppString(stepInfo.detail)}");`);
         }
         continue;

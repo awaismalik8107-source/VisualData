@@ -17,17 +17,49 @@ const PRESETS: Array<{ id: InputPreset; label: string }> = [
   { id: 'edge', label: 'Edge Case' },
 ];
 
+function buildInitialPerCall(focus: FunctionFocusConfig): GeneratedArgInput[][] {
+  const count = Math.max(1, focus.repeatCount ?? 1);
+  const out: GeneratedArgInput[][] = [];
+  for (let c = 0; c < count; c++) {
+    if (focus.perCallArgs && focus.perCallArgs[c] && focus.perCallArgs[c].length === focus.args.length) {
+      out.push(focus.perCallArgs[c].map((a) => ({ ...a })));
+    } else if (c === 0) {
+      out.push(focus.args.map((a) => ({ ...a })));
+    } else {
+      out.push(
+        focus.args.map((arg) => {
+          if (arg.kind === 'primitive' && /^-?\d+$/.test(arg.value.trim())) {
+            const baseNum = Number(arg.value.trim());
+            const step = baseNum === 0 ? 10 : Math.max(5, Math.abs(baseNum));
+            return { ...arg, value: String(baseNum + c * step) };
+          }
+          return { ...arg };
+        })
+      );
+    }
+  }
+  return out;
+}
+
 export const EditInputsModal: React.FC<Props> = ({
   focus,
   onApply,
   onApplyPreset,
   onClose,
 }) => {
-  const [args, setArgs] = useState<GeneratedArgInput[]>(focus.args);
+  const repeatCount = Math.max(1, focus.repeatCount ?? 1);
+  const [perCallArgs, setPerCallArgs] = useState<GeneratedArgInput[][]>(() => buildInitialPerCall(focus));
+  const [activeCall, setActiveCall] = useState<number>(0);
+
+  const currentArgs = perCallArgs[activeCall] || focus.args;
 
   const updateArgValue = (idx: number, val: string) => {
-    setArgs((prev) =>
-      prev.map((a, i) => (i === idx ? { ...a, value: val, label: 'Custom Input' } : a))
+    setPerCallArgs((prev) =>
+      prev.map((callList, cIdx) =>
+        cIdx === activeCall
+          ? callList.map((a, i) => (i === idx ? { ...a, value: val, label: 'Custom Input' } : a))
+          : callList
+      )
     );
   };
 
@@ -69,14 +101,34 @@ export const EditInputsModal: React.FC<Props> = ({
             </div>
           </div>
 
+          {repeatCount > 1 && (
+            <div>
+              <div style={{ fontSize: 11.5, fontWeight: 500, color: 'var(--text-secondary)', marginBottom: 6 }}>
+                Per-Call Arguments ({focus.repeatMode === 'independent' ? 'Independent Runs' : 'Persistent State'})
+              </div>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {Array.from({ length: repeatCount }, (_, cIdx) => (
+                  <button
+                    key={cIdx}
+                    className={`btn ${activeCall === cIdx ? 'btn-active' : ''}`}
+                    style={{ height: 26, fontSize: 12 }}
+                    onClick={() => setActiveCall(cIdx)}
+                  >
+                    Call {cIdx + 1}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            {args.length === 0 ? (
+            {currentArgs.length === 0 ? (
               <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>
                 This function takes no parameters.
               </div>
             ) : (
-              args.map((arg, idx) => (
-                <div key={`${arg.paramName}-${idx}`} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              currentArgs.map((arg, idx) => (
+                <div key={`${activeCall}-${arg.paramName}-${idx}`} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                     <label className="mono" style={{ fontSize: 12, fontWeight: 600 }}>
                       {arg.paramName} <span style={{ fontWeight: 400, color: 'var(--text-muted)' }}>({arg.paramType})</span>
@@ -109,7 +161,12 @@ export const EditInputsModal: React.FC<Props> = ({
             <button
               className="btn btn-primary"
               onClick={() => {
-                onApply({ ...focus, preset: 'custom', args });
+                onApply({
+                  ...focus,
+                  preset: 'custom',
+                  args: perCallArgs[0] || focus.args,
+                  perCallArgs: repeatCount > 1 ? perCallArgs : undefined,
+                });
                 onClose();
               }}
             >

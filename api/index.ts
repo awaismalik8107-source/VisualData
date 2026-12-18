@@ -3,7 +3,13 @@ import express from 'express';
 import type { AIAssistRequest, ExecuteRequest } from '../shared/types.js';
 import { checkCppSyntax, executeCpp, getCppToolchainStatus } from '../server/engines/cppEngine.js';
 import { executePython } from '../server/engines/pythonEngine.js';
-import { executeCppInVercelSandbox, isVercelSandboxAvailable } from '../server/engines/vercelSandboxEngine.js';
+import {
+  executeCppInVercelSandbox,
+  isVercelSandboxAvailable,
+  sendVercelInteractiveInput,
+  startVercelInteractiveSession,
+  stopVercelInteractiveSession,
+} from '../server/engines/vercelSandboxEngine.js';
 import { runAIAssistant } from '../server/services/aiAssistant.js';
 import { executionGuard } from '../server/middleware/rateLimit.js';
 
@@ -209,11 +215,11 @@ app.post('/api/session/start', executionGuard, async (req, res) => {
       return;
     }
   }
-  // On Vercel Sandbox, run in interactive stop-on-EOF mode so movable input popup works natively!
+  // On Vercel Sandbox, start a compile-once persistent Firecracker microVM session!
   const body = req.body as ExecuteRequest;
   if (body.language === 'cpp' && isVercelSandboxAvailable()) {
     try {
-      res.json(await executeCppInVercelSandbox(body, true));
+      res.json(await startVercelInteractiveSession(body));
       return;
     } catch (err) {
       res.status(500).json({
@@ -233,22 +239,16 @@ app.post('/api/session/input', executionGuard, async (req, res) => {
     res.json(await proxyToRunner('/api/session/input', req.body));
     return;
   }
-  const { code, language, inputs, maxSteps, timeoutMs } = req.body as {
+  const { sessionId, input, code, language, functionFocus } = req.body as {
+    sessionId?: string;
+    input?: string;
     code?: string;
     language?: ExecuteRequest['language'];
-    inputs?: string[];
-    maxSteps?: number;
-    timeoutMs?: number;
+    functionFocus?: ExecuteRequest['functionFocus'];
   };
-  if (code && language === 'cpp' && isVercelSandboxAvailable()) {
+  if (sessionId && typeof input === 'string' && code && language === 'cpp' && isVercelSandboxAvailable()) {
     try {
-      const combinedStdin = Array.isArray(inputs) && inputs.length > 0 ? inputs.join('\n') + '\n' : '';
-      res.json(
-        await executeCppInVercelSandbox(
-          { code, language: 'cpp', stdin: combinedStdin, maxSteps, timeoutMs },
-          true
-        )
-      );
+      res.json(await sendVercelInteractiveInput(sessionId, input, code, functionFocus));
       return;
     } catch (err) {
       res.status(500).json({
@@ -269,8 +269,11 @@ app.post('/api/session/input', executionGuard, async (req, res) => {
 });
 
 app.post('/api/session/stop', async (req, res) => {
+  const { sessionId } = req.body as { sessionId?: string };
   if (REMOTE_RUNNER) {
     await proxyToRunner('/api/session/stop', req.body).catch(() => {});
+  } else if (sessionId && isVercelSandboxAvailable()) {
+    await stopVercelInteractiveSession(sessionId).catch(() => {});
   }
   res.json({ ok: true });
 });

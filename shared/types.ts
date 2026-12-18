@@ -60,6 +60,7 @@ export interface RuntimeErrorInfo {
     | 'division_by_zero'
     | 'stack_overflow'
     | 'infinite_loop'
+    | 'trace_limit_reached'
     | 'timeout'
     | 'memory_leak'
     | 'dangling_pointer'
@@ -189,6 +190,7 @@ export interface TraceResponse {
   language: SupportedLanguage;
   compiler?: string;
   status?: ExecutionStatus;
+  exitCode?: number | null;
   sessionId?: string;
   waitingPrompt?: string;
   errorCategory?: ErrorCategory;
