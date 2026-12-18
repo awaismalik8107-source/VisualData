@@ -5,6 +5,7 @@ import {
   Decoration,
   GutterMarker,
   gutter,
+  hoverTooltip,
   keymap,
   lineNumbers,
   highlightActiveLine,
@@ -26,7 +27,8 @@ import { cpp } from '@codemirror/lang-cpp';
 import { python } from '@codemirror/lang-python';
 import { javascript } from '@codemirror/lang-javascript';
 import { tags } from '@lezer/highlight';
-import type { CompilerDiagnostic, SupportedLanguage } from '../../shared/types';
+import type { CompilerDiagnostic, SupportedLanguage, TraceStep, TracedValue } from '../../shared/types';
+import type { StaticAnalysisResult } from '../utils/staticAnalyzer';
 
 interface CodeEditorProps {
   code: string;
@@ -36,6 +38,8 @@ interface CodeEditorProps {
   errorLine: number | null;
   breakpoints: Set<number>;
   diagnostics: CompilerDiagnostic[];
+  currentStep: TraceStep | null;
+  staticAnalysis: StaticAnalysisResult;
   onChange: (nextCode: string) => void;
   onToggleBreakpoint: (line: number) => void;
   onRunShortcut: () => void;
@@ -101,6 +105,8 @@ const execLineField = StateField.define({
 });
 
 const CPP_COMPLETIONS: Completion[] = [
+  { label: 'class', type: 'keyword', apply: 'class Name {\npublic:\n    \n};' },
+  { label: 'struct', type: 'keyword', apply: 'struct Node {\n    int data;\n    Node* next;\n};' },
   { label: 'vector', type: 'class', detail: 'std::vector<T>', apply: 'vector<int> ' },
   { label: 'stack', type: 'class', detail: 'std::stack<T>', apply: 'stack<int> ' },
   { label: 'queue', type: 'class', detail: 'std::queue<T>', apply: 'queue<int> ' },
@@ -110,50 +116,56 @@ const CPP_COMPLETIONS: Completion[] = [
   { label: 'pair', type: 'class', detail: 'std::pair<A,B>' },
   { label: 'string', type: 'class', detail: 'std::string' },
   { label: 'nullptr', type: 'keyword' },
+  { label: 'new', type: 'keyword' },
+  { label: 'delete', type: 'keyword' },
   { label: 'swap', type: 'function', detail: 'std::swap(a, b)' },
   { label: 'sort', type: 'function', detail: 'std::sort(begin, end)' },
   { label: 'cout', type: 'variable', detail: 'std::cout << ' },
   { label: 'cin', type: 'variable', detail: 'std::cin >> ' },
   { label: 'endl', type: 'constant' },
-  { label: 'struct', type: 'keyword' },
   { label: 'return', type: 'keyword' },
   { label: 'while', type: 'keyword' },
   { label: 'for', type: 'keyword', apply: 'for (int i = 0; i < n; i++) {\n    \n}' },
   { label: 'push_back', type: 'method' },
-  { label: 'emplace_back', type: 'method' },
   { label: 'size', type: 'method', apply: 'size()' },
   { label: 'empty', type: 'method', apply: 'empty()' },
-  { label: 'front', type: 'method', apply: 'front()' },
-  { label: 'top', type: 'method', apply: 'top()' },
-  { label: 'pop', type: 'method', apply: 'pop()' },
 ];
 
+// Refined monochromatic syntax highlighting (high contrast, zero garish colors)
 const darkHighlight = HighlightStyle.define([
-  { tag: tags.keyword, color: '#7aa2f7' },
-  { tag: [tags.typeName, tags.className], color: '#73c6b6' },
-  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#9ec5fe' },
-  { tag: tags.number, color: '#e0af68' },
-  { tag: tags.string, color: '#9ece6a' },
-  { tag: tags.comment, color: '#636f88', fontStyle: 'italic' },
-  { tag: tags.operator, color: '#89ddff' },
-  { tag: tags.meta, color: '#bb9af7' },
+  { tag: tags.keyword, color: '#ffffff', fontWeight: '600' },
+  { tag: [tags.typeName, tags.className], color: '#e5e5e5', fontWeight: '600' },
+  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#f0f0f0' },
+  { tag: tags.number, color: '#d4d4d4' },
+  { tag: tags.string, color: '#b8b8b8' },
+  { tag: tags.comment, color: '#6e6e6e', fontStyle: 'italic' },
+  { tag: tags.operator, color: '#c0c0c0' },
+  { tag: tags.meta, color: '#a8a8a8' },
 ]);
 
 const lightHighlight = HighlightStyle.define([
-  { tag: tags.keyword, color: '#2b5bb5' },
-  { tag: [tags.typeName, tags.className], color: '#1b7f79' },
-  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#1e4ea8' },
-  { tag: tags.number, color: '#b45309' },
-  { tag: tags.string, color: '#2e7d32' },
-  { tag: tags.comment, color: '#7c889e', fontStyle: 'italic' },
-  { tag: tags.operator, color: '#3b6fd8' },
-  { tag: tags.meta, color: '#7c3aed' },
+  { tag: tags.keyword, color: '#0a0a0a', fontWeight: '600' },
+  { tag: [tags.typeName, tags.className], color: '#1c1c1c', fontWeight: '600' },
+  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#242424' },
+  { tag: tags.number, color: '#3a3a3a' },
+  { tag: tags.string, color: '#525252' },
+  { tag: tags.comment, color: '#8a8a8a', fontStyle: 'italic' },
+  { tag: tags.operator, color: '#242424' },
+  { tag: tags.meta, color: '#555555' },
 ]);
 
 function getLangExtension(lang: SupportedLanguage) {
   if (lang === 'python') return python();
   if (lang === 'javascript') return javascript();
   return cpp();
+}
+
+function fmtHoverVal(v: TracedValue): string {
+  if (v.kind === 'primitive') return String(v.value);
+  if (v.kind === 'string') return `"${String(v.value)}"`;
+  if (v.kind === 'pointer') return v.pointsTo ? `${v.pointsTo}${v.dangling ? ' (dangling!)' : ''}` : 'nullptr';
+  if (v.kind === 'array') return `[${(v.elements || []).slice(0, 6).map((e) => String(e.value ?? '')).join(', ')}]`;
+  return String(v.value ?? v.type);
 }
 
 export const CodeEditor: React.FC<CodeEditorProps> = ({
@@ -164,6 +176,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   errorLine,
   breakpoints,
   diagnostics,
+  currentStep,
+  staticAnalysis,
   onChange,
   onToggleBreakpoint,
   onRunShortcut,
@@ -173,12 +187,15 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const onChangeRef = useRef(onChange);
   const onToggleBpRef = useRef(onToggleBreakpoint);
   const onRunRef = useRef(onRunShortcut);
+  const stepRef = useRef(currentStep);
+  const analysisRef = useRef(staticAnalysis);
 
   onChangeRef.current = onChange;
   onToggleBpRef.current = onToggleBreakpoint;
   onRunRef.current = onRunShortcut;
+  stepRef.current = currentStep;
+  analysisRef.current = staticAnalysis;
 
-  // Rebuild editor when language or theme changes
   useEffect(() => {
     if (!containerRef.current) return;
 
@@ -194,6 +211,70 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       },
     });
 
+    const symbolHover = hoverTooltip((view, pos) => {
+      const { from, to, text } = view.state.doc.lineAt(pos);
+      let start = pos;
+      let end = pos;
+      while (start > from && /[A-Za-z0-9_]/.test(text[start - from - 1])) start--;
+      while (end < to && /[A-Za-z0-9_]/.test(text[end - from])) end++;
+      if (start === end) return null;
+      const word = text.slice(start - from, end - from);
+
+      // 1. Live runtime variable inspection
+      const step = stepRef.current;
+      if (step) {
+        const top = step.callStack[step.callStack.length - 1];
+        const found = top?.variables.find((v) => v.name === word) || step.globals.find((g) => g.name === word);
+        if (found) {
+          return {
+            pos: start,
+            end,
+            above: true,
+            create() {
+              const dom = document.createElement('div');
+              dom.style.padding = '5px 8px';
+              dom.innerHTML = `<div><strong>${found.name}</strong> : ${found.type}</div><div>value = ${fmtHoverVal(found.value)}</div><div style="opacity:0.65">addr ${found.address}</div>`;
+              return { dom };
+            },
+          };
+        }
+      }
+
+      // 2. Static class / function hover info
+      const analysis = analysisRef.current;
+      const cls = analysis.classes.find((c) => c.name === word);
+      if (cls) {
+        return {
+          pos: start,
+          end,
+          above: true,
+          create() {
+            const dom = document.createElement('div');
+            dom.style.padding = '5px 8px';
+            dom.textContent = `${cls.kind} ${cls.name} (line ${cls.line}) · ${cls.attributes.length} field(s)`;
+            return { dom };
+          },
+        };
+      }
+
+      const fn = analysis.functions.find((f) => f.name === word);
+      if (fn) {
+        return {
+          pos: start,
+          end,
+          above: true,
+          create() {
+            const dom = document.createElement('div');
+            dom.style.padding = '5px 8px';
+            dom.textContent = `${fn.returnType} ${fn.name}(${fn.params}) — defined at line ${fn.line}`;
+            return { dom };
+          },
+        };
+      }
+
+      return null;
+    });
+
     const cppAutoComplete = autocompletion({
       override:
         language === 'cpp'
@@ -201,7 +282,12 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
               (ctx) => {
                 const word = ctx.matchBefore(/[A-Za-z_]\w*/);
                 if (!word || (word.from === word.to && !ctx.explicit)) return null;
-                return { from: word.from, options: CPP_COMPLETIONS };
+                const dynamicOptions: Completion[] = [
+                  ...analysisRef.current.classes.map((c) => ({ label: c.name, type: 'class', detail: c.kind })),
+                  ...analysisRef.current.functions.map((f) => ({ label: f.name, type: 'function', detail: f.returnType })),
+                  ...CPP_COMPLETIONS,
+                ];
+                return { from: word.from, options: dynamicOptions };
               },
             ]
           : undefined,
@@ -224,6 +310,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         bracketMatching(),
         closeBrackets(),
         highlightSelectionMatches(),
+        symbolHover,
         cppAutoComplete,
         getLangExtension(language),
         syntaxHighlighting(theme === 'dark' ? darkHighlight : lightHighlight),
@@ -259,7 +346,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [language, theme]);
 
-  // Sync external code changes (e.g. loading example or formatting)
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -271,7 +357,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     }
   }, [code]);
 
-  // Sync active execution line & error line
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -286,7 +371,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     }
   }, [activeLine, errorLine]);
 
-  // Sync breakpoints
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
@@ -295,7 +379,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
     });
   }, [breakpoints]);
 
-  // Sync compiler diagnostics as inline lint squiggles
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;

@@ -5,6 +5,7 @@ import type {
   TraceStep,
   VisualizationKind,
 } from '../../../shared/types';
+import type { StaticAnalysisResult } from '../../utils/staticAnalyzer';
 import { ArrayVisualizer } from './ArrayVisualizer';
 import { LinkedListVisualizer } from './LinkedListVisualizer';
 import { TreeVisualizer } from './TreeVisualizer';
@@ -12,9 +13,13 @@ import { GraphVisualizer } from './GraphVisualizer';
 import { StackQueueVisualizer } from './StackQueueVisualizer';
 import { DpTableVisualizer } from './DpTableVisualizer';
 import { RecursionMemoryVisualizer } from './RecursionMemoryVisualizer';
+import { ObjectPointerVisualizer } from './ObjectPointerVisualizer';
+import { ClassDiagramView } from './ClassDiagramView';
 
 interface Props {
   step: TraceStep | null;
+  prevStep: TraceStep | null;
+  staticAnalysis: StaticAnalysisResult;
   selectedView: VisualizationKind;
   detectedStructures: DetectedStructure[];
   memoryLeaks: MemoryLeakWarning[];
@@ -24,34 +29,42 @@ interface Props {
 
 const VIEW_LABELS: Array<{ id: VisualizationKind; label: string }> = [
   { id: 'auto', label: 'Auto' },
-  { id: 'array', label: 'Array' },
+  { id: 'objects', label: 'Objects & Pointers' },
   { id: 'linked-list', label: 'Linked List' },
+  { id: 'array', label: 'Array' },
   { id: 'tree', label: 'Tree / Heap' },
   { id: 'graph', label: 'Graph' },
   { id: 'stack-queue', label: 'Stack / Queue' },
   { id: 'dp-table', label: 'DP Table' },
-  { id: 'recursion', label: 'Recursion' },
+  { id: 'recursion', label: 'Call Stack' },
   { id: 'memory', label: 'Memory' },
+  { id: 'classes', label: 'Classes' },
 ];
 
 export const VisualizationPanel: React.FC<Props> = ({
   step,
+  prevStep,
+  staticAnalysis,
   selectedView,
   detectedStructures,
   memoryLeaks,
   limitations,
   onSelectView,
 }) => {
+  const hasHeapObjects = Boolean(step && step.heap.length > 0);
+  const autoKind = detectedStructures[0]?.kind;
   const effectiveView: Exclude<VisualizationKind, 'auto'> =
     selectedView === 'auto'
-      ? detectedStructures[0]?.kind || 'memory'
+      ? autoKind === 'linked-list' || (autoKind === 'memory' && hasHeapObjects)
+        ? 'objects'
+        : autoKind || (hasHeapObjects ? 'objects' : 'memory')
       : selectedView;
 
   return (
     <div className="viz-stage">
-      {/* View Switcher + Legend */}
+      {/* View Switcher + Monochrome Legend */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 3, flexWrap: 'wrap' }}>
           {VIEW_LABELS.map((v) => {
             const isDetected = detectedStructures.some((d) => d.kind === v.id);
             const active = selectedView === v.id;
@@ -59,12 +72,12 @@ export const VisualizationPanel: React.FC<Props> = ({
               <button
                 key={v.id}
                 className={`btn btn-ghost ${active ? 'btn-active' : ''}`}
-                style={{ padding: '3px 8px', fontSize: 11 }}
+                style={{ padding: '3px 7px', fontSize: 11 }}
                 onClick={() => onSelectView(v.id)}
               >
                 {v.label}
-                {v.id === 'auto' && detectedStructures[0] ? ` (${detectedStructures[0].kind})` : ''}
-                {v.id !== 'auto' && isDetected ? ' •' : ''}
+                {v.id === 'auto' && effectiveView ? ` (${effectiveView})` : ''}
+                {v.id !== 'auto' && isDetected ? ' ·' : ''}
               </button>
             );
           })}
@@ -72,15 +85,15 @@ export const VisualizationPanel: React.FC<Props> = ({
 
         <div className="legend">
           <span className="legend-item">
-            <span className="legend-swatch" style={{ background: 'var(--state-active)' }} />
+            <span className="legend-swatch" style={{ background: 'var(--text-primary)' }} />
             Active
           </span>
           <span className="legend-item">
-            <span className="legend-swatch" style={{ background: 'var(--state-modified)' }} />
+            <span className="legend-swatch" style={{ background: 'var(--state-modified-bg)', borderStyle: 'dashed' }} />
             Modified
           </span>
           <span className="legend-item">
-            <span className="legend-swatch" style={{ background: 'var(--state-visited)' }} />
+            <span className="legend-swatch" style={{ background: 'var(--state-visited-bg)' }} />
             Visited
           </span>
           <span className="legend-item">
@@ -90,7 +103,9 @@ export const VisualizationPanel: React.FC<Props> = ({
         </div>
       </div>
 
-      {!step ? (
+      {selectedView === 'classes' ? (
+        <ClassDiagramView analysis={staticAnalysis} />
+      ) : !step ? (
         <div
           style={{
             flex: 1,
@@ -104,18 +119,29 @@ export const VisualizationPanel: React.FC<Props> = ({
             textAlign: 'center',
           }}
         >
-          <div style={{ fontSize: 14, color: 'var(--text-secondary)', fontWeight: 500 }}>
-            Run &amp; Trace your code to inspect live execution
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)', fontWeight: 600 }}>
+            Ready to compile and trace
           </div>
           <div style={{ fontSize: 12, maxWidth: 420 }}>
-            CodeTrace compiles and executes your C++ program, captures every step, and automatically visualizes arrays,
-            linked lists, trees, graphs, stacks, queues, DP tables, recursion stacks, and heap memory.
+            Edit C++ code on the left or click <strong>Run &amp; Trace</strong>. Runtime objects appear only when
+            instantiated during execution.
           </div>
+          {staticAnalysis.classes.length > 0 && (
+            <div style={{ marginTop: 12, width: '100%', maxWidth: 520, textAlign: 'left' }}>
+              <ClassDiagramView analysis={staticAnalysis} />
+            </div>
+          )}
         </div>
       ) : (
         <>
+          {effectiveView === 'objects' && <ObjectPointerVisualizer step={step} prevStep={prevStep} />}
+          {effectiveView === 'linked-list' && (
+            <>
+              <ObjectPointerVisualizer step={step} prevStep={prevStep} />
+              <LinkedListVisualizer step={step} />
+            </>
+          )}
           {effectiveView === 'array' && <ArrayVisualizer step={step} />}
-          {effectiveView === 'linked-list' && <LinkedListVisualizer step={step} />}
           {effectiveView === 'tree' && <TreeVisualizer step={step} />}
           {effectiveView === 'graph' && <GraphVisualizer step={step} />}
           {effectiveView === 'stack-queue' && <StackQueueVisualizer step={step} />}
@@ -124,7 +150,6 @@ export const VisualizationPanel: React.FC<Props> = ({
             <RecursionMemoryVisualizer step={step} mode={effectiveView} memoryLeaks={memoryLeaks} />
           )}
 
-          {/* Always show compact Call Stack & Heap below primary structure view for full transparency */}
           {effectiveView !== 'recursion' && effectiveView !== 'memory' && (
             <RecursionMemoryVisualizer step={step} mode="recursion" memoryLeaks={memoryLeaks} />
           )}

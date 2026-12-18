@@ -29,6 +29,37 @@ export interface PracticeExercise {
 
 export const EXAMPLE_LIBRARY: CodeExample[] = [
   {
+    id: 'node-objects',
+    title: 'Class Node & Pointer Linking',
+    category: 'Linked Lists',
+    language: 'cpp',
+    code: `#include <iostream>
+using namespace std;
+
+class Node {
+public:
+    int data;
+    Node* next;
+
+    Node(int value) {
+        data = value;
+        next = nullptr;
+    }
+};
+
+int main() {
+    Node* head = new Node(10);
+    Node* second = new Node(20);
+
+    head->next = second;
+
+    cout << head->data << " -> " << head->next->data << endl;
+    delete second;
+    delete head;
+    return 0;
+}`,
+  },
+  {
     id: 'bubble-sort',
     title: 'Bubble Sort',
     category: 'Sorting',

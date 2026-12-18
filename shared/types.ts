@@ -4,6 +4,7 @@ export type AssistantMode = 'practice' | 'assisted' | 'learning';
 
 export type VisualizationKind =
   | 'auto'
+  | 'objects'
   | 'array'
   | 'linked-list'
   | 'tree'
@@ -11,7 +12,8 @@ export type VisualizationKind =
   | 'stack-queue'
   | 'dp-table'
   | 'recursion'
-  | 'memory';
+  | 'memory'
+  | 'classes';
 
 export interface CompilerDiagnostic {
   line: number;

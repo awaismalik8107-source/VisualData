@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Play,
   Pause,
@@ -37,6 +37,7 @@ import { BottomPanel, type BottomTab } from './components/BottomPanel';
 import { CompareModal } from './components/CompareModal';
 import { PracticeModal } from './components/PracticeModal';
 import { formatCode } from './utils/codeFormatter';
+import { analyzeCppStatic } from './utils/staticAnalyzer';
 
 export const App: React.FC = () => {
   const defaultExample = EXAMPLE_LIBRARY[0];
@@ -58,6 +59,8 @@ export const App: React.FC = () => {
   // Execution & playback state
   const [running, setRunning] = useState<boolean>(false);
   const [trace, setTrace] = useState<TraceResponse | null>(null);
+  const [lastValidTrace, setLastValidTrace] = useState<TraceResponse | null>(null);
+  const [autoRun, setAutoRun] = useState<boolean>(true);
   const [stepIndex, setStepIndex] = useState<number>(0);
   const [playing, setPlaying] = useState<boolean>(false);
   const [speedMs, setSpeedMs] = useState<number>(450);
@@ -87,7 +90,19 @@ export const App: React.FC = () => {
   });
 
   const mainSplitRef = useRef<HTMLDivElement | null>(null);
-  const currentStep = trace && trace.steps.length > 0 ? trace.steps[Math.min(stepIndex, trace.steps.length - 1)] : null;
+  const staticAnalysis = useMemo(() => analyzeCppStatic(code), [code]);
+
+  // Preserve last successful visualization if latest compile failed
+  const isStaleTrace = Boolean(trace && !trace.ok && lastValidTrace && lastValidTrace.steps.length > 0);
+  const displayTrace = isStaleTrace ? lastValidTrace : trace;
+  const currentStep =
+    displayTrace && displayTrace.steps.length > 0
+      ? displayTrace.steps[Math.min(stepIndex, displayTrace.steps.length - 1)]
+      : null;
+  const prevStep =
+    displayTrace && stepIndex > 0 && stepIndex < displayTrace.steps.length
+      ? displayTrace.steps[stepIndex - 1]
+      : null;
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -116,8 +131,11 @@ export const App: React.FC = () => {
       });
       const data = (await res.json()) as TraceResponse;
       setTrace(data);
-      setStepIndex(0);
-      setSelectedView('auto');
+      if (data.ok && data.steps.length > 0) {
+        setLastValidTrace(data);
+        setStepIndex(0);
+        setSelectedView('auto');
+      }
 
       if (!data.ok || data.diagnostics.length > 0 || data.runtimeError) {
         setBottomTab('errors');
@@ -152,17 +170,27 @@ export const App: React.FC = () => {
     }
   }, [code, language, stdin, maxSteps, timeoutMs]);
 
+  // Auto-run after 1.4s of typing inactivity (when enabled)
+  useEffect(() => {
+    if (!autoRun || !code.trim()) return;
+    const timer = window.setTimeout(() => {
+      handleRunTrace();
+    }, 1400);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [code, language, autoRun]);
+
   // Playback timer with breakpoint support
   useEffect(() => {
-    if (!playing || !trace || trace.steps.length === 0) return;
+    if (!playing || !displayTrace || displayTrace.steps.length === 0) return;
     const timer = window.setInterval(() => {
       setStepIndex((prev) => {
         const next = prev + 1;
-        if (next >= trace.steps.length) {
+        if (next >= displayTrace.steps.length) {
           setPlaying(false);
           return prev;
         }
-        const nextLine = trace.steps[next].line;
+        const nextLine = displayTrace.steps[next].line;
         if (breakpoints.has(nextLine)) {
           setPlaying(false);
         }
@@ -170,45 +198,45 @@ export const App: React.FC = () => {
       });
     }, speedMs);
     return () => window.clearInterval(timer);
-  }, [playing, trace, speedMs, breakpoints]);
+  }, [playing, displayTrace, speedMs, breakpoints]);
 
   // Step Into / Over / Out helpers using real callStack depths
   const stepForward = () => {
-    if (!trace || trace.steps.length === 0) return;
+    if (!displayTrace || displayTrace.steps.length === 0) return;
     setPlaying(false);
-    setStepIndex((i) => Math.min(trace.steps.length - 1, i + 1));
+    setStepIndex((i) => Math.min(displayTrace.steps.length - 1, i + 1));
   };
 
   const stepBackward = () => {
-    if (!trace || trace.steps.length === 0) return;
+    if (!displayTrace || displayTrace.steps.length === 0) return;
     setPlaying(false);
     setStepIndex((i) => Math.max(0, i - 1));
   };
 
   const stepOver = () => {
-    if (!trace || !currentStep) return;
+    if (!displayTrace || !currentStep) return;
     setPlaying(false);
     const curDepth = currentStep.callStack.length;
-    for (let i = stepIndex + 1; i < trace.steps.length; i++) {
-      if (trace.steps[i].callStack.length <= curDepth) {
+    for (let i = stepIndex + 1; i < displayTrace.steps.length; i++) {
+      if (displayTrace.steps[i].callStack.length <= curDepth) {
         setStepIndex(i);
         return;
       }
     }
-    setStepIndex(trace.steps.length - 1);
+    setStepIndex(displayTrace.steps.length - 1);
   };
 
   const stepOut = () => {
-    if (!trace || !currentStep) return;
+    if (!displayTrace || !currentStep) return;
     setPlaying(false);
     const curDepth = currentStep.callStack.length;
-    for (let i = stepIndex + 1; i < trace.steps.length; i++) {
-      if (trace.steps[i].callStack.length < curDepth) {
+    for (let i = stepIndex + 1; i < displayTrace.steps.length; i++) {
+      if (displayTrace.steps[i].callStack.length < curDepth) {
         setStepIndex(i);
         return;
       }
     }
-    setStepIndex(trace.steps.length - 1);
+    setStepIndex(displayTrace.steps.length - 1);
   };
 
   const toggleBreakpoint = useCallback((line: number) => {
@@ -360,6 +388,14 @@ export const App: React.FC = () => {
           </button>
 
           <button
+            className={`btn btn-ghost ${autoRun ? 'btn-active' : ''}`}
+            onClick={() => setAutoRun((a) => !a)}
+            title="Automatically compile & trace after typing pauses"
+          >
+            Auto: {autoRun ? 'On' : 'Off'}
+          </button>
+
+          <button
             className="btn btn-ghost"
             onClick={() => setCode((c) => formatCode(c, language))}
             title="Auto-format code"
@@ -484,6 +520,8 @@ export const App: React.FC = () => {
                     errorLine={errorLine}
                     breakpoints={breakpoints}
                     diagnostics={trace?.diagnostics || []}
+                    currentStep={currentStep}
+                    staticAnalysis={staticAnalysis}
                     onChange={setCode}
                     onToggleBreakpoint={toggleBreakpoint}
                     onRunShortcut={handleRunTrace}
@@ -582,9 +620,9 @@ export const App: React.FC = () => {
                 type="range"
                 className="timeline-slider"
                 min={0}
-                max={Math.max(0, (trace?.steps.length || 1) - 1)}
+                max={Math.max(0, (displayTrace?.steps.length || 1) - 1)}
                 value={stepIndex}
-                disabled={!trace || trace.steps.length === 0}
+                disabled={!displayTrace || displayTrace.steps.length === 0}
                 onChange={(e) => {
                   setPlaying(false);
                   setStepIndex(Number(e.target.value));
@@ -593,7 +631,7 @@ export const App: React.FC = () => {
               />
 
               <span className="step-badge">
-                {trace && trace.steps.length > 0 ? `${stepIndex + 1} / ${trace.steps.length}` : '0 / 0'}
+                {displayTrace && displayTrace.steps.length > 0 ? `${stepIndex + 1} / ${displayTrace.steps.length}` : '0 / 0'}
               </span>
 
               <select
@@ -610,18 +648,31 @@ export const App: React.FC = () => {
               </select>
             </div>
 
+            {/* Stale Trace Banner when current code has syntax error */}
+            {isStaleTrace && (
+              <div className="stale-strip">
+                <span>
+                  Showing visualization from earlier valid run — current code has {trace?.diagnostics.length || 1}{' '}
+                  compilation issue(s).
+                </span>
+                <button className="btn btn-ghost" style={{ padding: '1px 6px', fontSize: 11 }} onClick={() => setBottomTab('errors')}>
+                  View Errors
+                </button>
+              </div>
+            )}
+
             {/* Active Step Explanation / Runtime Error Strip */}
-            {trace?.runtimeError && stepIndex === trace.steps.length - 1 ? (
+            {displayTrace?.runtimeError && stepIndex === displayTrace.steps.length - 1 ? (
               <div className="explanation-strip error">
                 <span>
-                  <strong>Runtime Error (Line {trace.runtimeError.line}):</strong> {trace.runtimeError.message}
+                  <strong>Runtime Error (Line {displayTrace.runtimeError.line}):</strong> {displayTrace.runtimeError.message}
                 </span>
               </div>
             ) : currentStep ? (
               <div className="explanation-strip">
                 <span>{currentStep.explanation}</span>
                 {currentStep.changedVariables.length > 0 && (
-                  <span className="mono" style={{ fontSize: 11, color: 'var(--state-modified)', flexShrink: 0 }}>
+                  <span className="mono" style={{ fontSize: 11, color: 'var(--text-secondary)', flexShrink: 0 }}>
                     changed: {currentStep.changedVariables.join(', ')}
                   </span>
                 )}
@@ -631,10 +682,12 @@ export const App: React.FC = () => {
             <div className="pane-body">
               <VisualizationPanel
                 step={currentStep}
+                prevStep={prevStep}
+                staticAnalysis={staticAnalysis}
                 selectedView={selectedView}
-                detectedStructures={trace?.detectedStructures || []}
-                memoryLeaks={trace?.memoryLeaks || []}
-                limitations={trace?.limitations || []}
+                detectedStructures={displayTrace?.detectedStructures || []}
+                memoryLeaks={displayTrace?.memoryLeaks || []}
+                limitations={displayTrace?.limitations || []}
                 onSelectView={setSelectedView}
               />
             </div>
