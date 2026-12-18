@@ -1,7 +1,8 @@
 import React from 'react';
-import { Play, Radio } from 'lucide-react';
+import { SlidersHorizontal, CornerUpLeft } from 'lucide-react';
 import type {
   DetectedStructure,
+  FunctionFocusConfig,
   MemoryLeakWarning,
   TraceStep,
   VisualizationKind,
@@ -19,7 +20,9 @@ import { ClassDiagramView } from './ClassDiagramView';
 
 interface Props {
   vizMode: 'live' | 'play';
-  onToggleVizMode: (mode: 'live' | 'play') => void;
+  functionFocus: FunctionFocusConfig | null;
+  onEditInputs: () => void;
+  onExitFunctionFocus: () => void;
   step: TraceStep | null;
   prevStep: TraceStep | null;
   staticAnalysis: StaticAnalysisResult;
@@ -45,7 +48,9 @@ const COMPACT_VIEWS: Array<{ id: VisualizationKind; label: string }> = [
 
 export const VisualizationPanel: React.FC<Props> = ({
   vizMode,
-  onToggleVizMode,
+  functionFocus,
+  onEditInputs,
+  onExitFunctionFocus,
   step,
   prevStep,
   staticAnalysis,
@@ -67,9 +72,9 @@ export const VisualizationPanel: React.FC<Props> = ({
 
   return (
     <div className="viz-stage">
-      {/* Clean Top Selector Row: Visualization Type + Play Visualizer Mode Switch */}
+      {/* Clean Right Panel Controls: Visualization Selector + Function Focus Indicator (no duplicate Play button) */}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <select
             className="select"
             aria-label="Visualization type"
@@ -83,33 +88,81 @@ export const VisualizationPanel: React.FC<Props> = ({
             ))}
           </select>
 
-          {vizMode === 'live' ? (
-            <button
-              className="btn btn-primary"
-              onClick={() => onToggleVizMode('play')}
-              title="Open dedicated step-by-step Play Visualizer"
-            >
-              <Play size={12} />
-              Play Visualizer
-            </button>
-          ) : (
-            <button
-              className="btn btn-active"
-              onClick={() => onToggleVizMode('live')}
-              title="Return to automatic Live Visualization"
-            >
-              <Radio size={12} />
-              Back to Live
-            </button>
+          {functionFocus && (
+            <>
+              <span
+                style={{
+                  fontSize: 12,
+                  padding: '4px 10px',
+                  borderRadius: 6,
+                  background: 'var(--bg-panel)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--text-primary)',
+                  fontWeight: 500,
+                }}
+              >
+                Function:{' '}
+                <span className="mono">
+                  {functionFocus.className
+                    ? `${functionFocus.className}::${functionFocus.functionName}()`
+                    : `${functionFocus.functionName}()`}
+                </span>
+              </span>
+
+              <button className="btn" onClick={onEditInputs}>
+                <SlidersHorizontal size={13} strokeWidth={1.75} />
+                Edit Inputs
+              </button>
+
+              <button className="btn btn-ghost" onClick={onExitFunctionFocus}>
+                <CornerUpLeft size={13} strokeWidth={1.75} />
+                Return to Program
+              </button>
+            </>
           )}
         </div>
 
         {cursorNote && vizMode === 'live' && (
-          <span className="mono" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+          <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
             {cursorNote}
           </span>
         )}
       </div>
+
+      {/* Clearly Labeled Generated Test Inputs Strip in Function Focus Mode */}
+      {functionFocus && functionFocus.args.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            flexWrap: 'wrap',
+            padding: '8px 12px',
+            background: 'var(--bg-panel)',
+            border: '1px solid var(--border)',
+            borderRadius: 8,
+            fontSize: 12,
+          }}
+        >
+          <span style={{ color: 'var(--text-muted)', fontWeight: 500 }}>Test Inputs:</span>
+          {functionFocus.args.map((a, i) => (
+            <span
+              key={`${a.paramName}-${i}`}
+              className="mono"
+              style={{
+                fontSize: 11.5,
+                padding: '2px 8px',
+                borderRadius: 5,
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--border)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              {a.paramName} = {a.value || 'empty'}
+            </span>
+          ))}
+        </div>
+      )}
 
       {/* Primary Diagram Area */}
       {selectedView === 'classes' ? (
@@ -126,13 +179,17 @@ export const VisualizationPanel: React.FC<Props> = ({
             gap: 8,
             padding: 32,
             textAlign: 'center',
+            background: 'var(--bg-panel)',
+            border: '1px solid var(--border)',
+            borderRadius: 8,
           }}
         >
-          <div style={{ fontSize: 13, color: 'var(--text-secondary)', fontWeight: 500 }}>
-            Start typing C++ code to see live objects and data structures
+          <div style={{ fontSize: 13.5, color: 'var(--text-primary)', fontWeight: 500 }}>
+            Write C++ code to visualize objects and data structures live
           </div>
-          <div style={{ fontSize: 12, maxWidth: 380 }}>
-            Objects appear automatically when created during execution. Hover any element to inspect memory details.
+          <div style={{ fontSize: 12.5, maxWidth: 400, color: 'var(--text-secondary)' }}>
+            Objects appear automatically when created during execution. Use <strong>Visualize Function</strong> to test
+            any function independently.
           </div>
         </div>
       ) : (
@@ -153,13 +210,12 @@ export const VisualizationPanel: React.FC<Props> = ({
             <RecursionMemoryVisualizer step={step} mode={effectiveView} memoryLeaks={memoryLeaks} />
           )}
 
-          {/* Only show detailed Call Stack below diagram in Play mode (keeps Live mode uncluttered) */}
           {vizMode === 'play' && effectiveView !== 'recursion' && effectiveView !== 'memory' && (
             <RecursionMemoryVisualizer step={step} mode="recursion" memoryLeaks={memoryLeaks} />
           )}
 
           {limitations.length > 0 && (
-            <div style={{ fontSize: 11, color: 'var(--text-muted)', padding: '2px 2px' }}>
+            <div style={{ fontSize: 11.5, color: 'var(--text-muted)', padding: '2px 2px' }}>
               Note: {limitations.join(' ')}
             </div>
           )}

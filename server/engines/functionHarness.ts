@@ -1,0 +1,216 @@
+import type { FunctionFocusConfig, GeneratedArgInput } from '../../shared/types.js';
+import { extractClassesAndFunctions, generateTestInputsForFunction, type ParsedClassMeta } from '../../shared/functionAnalysis.js';
+
+function cleanBaseType(t: string): string {
+  return t.replace(/\bconst\b/g, '').replace(/[*&[\]]/g, '').replace(/^std::/, '').trim();
+}
+
+function parseNumberList(val: string): string[] {
+  return val
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
+function emitNodeConstruct(cls: ParsedClassMeta | undefined, typeName: string, valExpr: string): string {
+  if (!cls) return `new ${typeName}(${valExpr})`;
+  const oneArgCtor = cls.constructors.find((c) => c.params.length === 1);
+  if (oneArgCtor) return `new ${typeName}(${valExpr})`;
+  const twoArgCtor = cls.constructors.find((c) => c.params.length === 2);
+  if (twoArgCtor) return `new ${typeName}(${valExpr}, nullptr)`;
+  const threeArgCtor = cls.constructors.find((c) => c.params.length === 3);
+  if (threeArgCtor) return `new ${typeName}(${valExpr}, nullptr, nullptr)`;
+  // Default constructor + field assignment
+  const dataField = cls.fields.find((f) => /^(data|val|value|key)$/i.test(f.name))?.name || 'val';
+  return `[&]() { ${typeName}* _n = new ${typeName}(); _n->${dataField} = ${valExpr}; return _n; }()`;
+}
+
+function buildArgSetup(
+  arg: GeneratedArgInput,
+  varName: string,
+  classMap: Map<string, ParsedClassMeta>
+): { setupLines: string[]; callExpr: string } {
+  const setupLines: string[] = [];
+  const rawType = arg.paramType.replace(/\bconst\b/g, '').trim();
+  const base = cleanBaseType(rawType);
+  const isPtr = rawType.includes('*');
+  const cls = classMap.get(base);
+
+  if (arg.kind === 'linked-list') {
+    const vals = parseNumberList(arg.value);
+    const nextField = cls?.fields.find((f) => f.name.toLowerCase() === 'next')?.name || 'next';
+    const prevField = cls?.fields.find((f) => f.name.toLowerCase() === 'prev')?.name;
+    setupLines.push(`    ${base}* ${varName} = nullptr;`);
+    if (vals.length > 0) {
+      setupLines.push(`    {`);
+      setupLines.push(`        ${base}* _tail = nullptr;`);
+      vals.forEach((v, idx) => {
+        setupLines.push(`        ${base}* _n${idx} = ${emitNodeConstruct(cls, base, v)};`);
+        setupLines.push(`        if (!${varName}) { ${varName} = _tail = _n${idx}; } else { _tail->${nextField} = _n${idx}; ${prevField ? `_n${idx}->${prevField} = _tail; ` : ''}_tail = _n${idx}; }`);
+      });
+      setupLines.push(`    }`);
+    }
+    return { setupLines, callExpr: varName };
+  }
+
+  if (arg.kind === 'tree') {
+    const vals = parseNumberList(arg.value);
+    const dataField = cls?.fields.find((f) => /^(data|val|value|key)$/i.test(f.name))?.name || 'val';
+    const leftField = cls?.fields.find((f) => f.name.toLowerCase() === 'left')?.name || 'left';
+    const rightField = cls?.fields.find((f) => f.name.toLowerCase() === 'right')?.name || 'right';
+    setupLines.push(`    ${base}* ${varName} = nullptr;`);
+    if (vals.length > 0) {
+      setupLines.push(`    auto _ct_tree_ins_${varName} = [&](auto& self, ${base}* node, int v) -> ${base}* {`);
+      setupLines.push(`        if (!node) return ${emitNodeConstruct(cls, base, 'v')};`);
+      setupLines.push(`        if (v < node->${dataField}) node->${leftField} = self(self, node->${leftField}, v);`);
+      setupLines.push(`        else node->${rightField} = self(self, node->${rightField}, v);`);
+      setupLines.push(`        return node;`);
+      setupLines.push(`    };`);
+      for (const v of vals) {
+        setupLines.push(`    ${varName} = _ct_tree_ins_${varName}(_ct_tree_ins_${varName}, ${varName}, ${v});`);
+      }
+    }
+    return { setupLines, callExpr: varName };
+  }
+
+  if (arg.kind === 'matrix') {
+    const rows = arg.value
+      .split(';')
+      .map((r) => parseNumberList(r))
+      .filter((r) => r.length > 0);
+    const init = rows.map((r) => `{${r.join(', ')}}`).join(', ');
+    setupLines.push(`    std::vector<std::vector<int>> ${varName} = {${init}};`);
+    return { setupLines, callExpr: varName };
+  }
+
+  if (arg.kind === 'array') {
+    const vals = parseNumberList(arg.value);
+    if (/vector\s*</.test(rawType)) {
+      const vecType = rawType.replace(/&$/, '').trim();
+      setupLines.push(`    ${vecType} ${varName} = {${vals.join(', ')}};`);
+      return { setupLines, callExpr: varName };
+    }
+    // Raw C array / pointer
+    const elemType = base || 'int';
+    const safeVals = vals.length > 0 ? vals.join(', ') : '0';
+    setupLines.push(`    ${elemType} ${varName}[] = {${safeVals}};`);
+    return { setupLines, callExpr: varName };
+  }
+
+  if (arg.kind === 'stack' || arg.kind === 'queue') {
+    const vals = parseNumberList(arg.value);
+    const cType = rawType.replace(/&$/, '').trim();
+    setupLines.push(`    ${cType} ${varName};`);
+    for (const v of vals) {
+      setupLines.push(`    ${varName}.push(${v});`);
+    }
+    return { setupLines, callExpr: varName };
+  }
+
+  if (arg.kind === 'string') {
+    const escaped = arg.value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    setupLines.push(`    std::string ${varName} = "${escaped}";`);
+    return { setupLines, callExpr: varName };
+  }
+
+  if (arg.kind === 'object') {
+    const ctorArgs = arg.value.trim();
+    if (isPtr) {
+      setupLines.push(`    ${base}* ${varName} = new ${base}(${ctorArgs});`);
+    } else {
+      setupLines.push(`    ${base} ${varName}${ctorArgs ? `(${ctorArgs})` : ''};`);
+    }
+    return { setupLines, callExpr: varName };
+  }
+
+  // Primitive / raw expression
+  const cleanDeclType = rawType.replace(/&$/, '').trim() || 'int';
+  const valExpr = arg.value.trim() || '0';
+  setupLines.push(`    ${cleanDeclType} ${varName} = ${valExpr};`);
+  return { setupLines, callExpr: varName };
+}
+
+/**
+ * Wraps the user's C++ source with a temporary main() harness targeting a single
+ * function or class member function without modifying the user's original source.
+ * Renames any existing `int main(` on the same line so user line numbers stay exact.
+ */
+export function buildFunctionFocusHarness(
+  userSource: string,
+  focus: FunctionFocusConfig
+): { code: string; error?: string } {
+  const { classes, functions } = extractClassesAndFunctions(userSource);
+  const classMap = new Map(classes.map((c) => [c.name, c]));
+
+  const targetFn =
+    functions.find((f) => f.id === focus.functionId) ||
+    functions.find((f) => f.name === focus.functionName && f.className === focus.className);
+
+  if (!targetFn) {
+    return {
+      code: userSource,
+      error: `Function "${focus.functionName}" could not be found in current source code.`,
+    };
+  }
+
+  // Rename user's main() to __ct_user_main() in-place on the same line (preserving all line numbers!)
+  const renamedSource = userSource.replace(
+    /\bint\s+main\s*\(/,
+    'int __ct_user_main('
+  );
+
+  const effectiveArgs =
+    focus.args && focus.args.length === targetFn.params.length
+      ? focus.args
+      : generateTestInputsForFunction(targetFn, classes, focus.preset || 'normal');
+
+  const harnessLines: string[] = [];
+  harnessLines.push('');
+  harnessLines.push('// --- CodeTrace Temporary Function Focus Harness ---');
+  harnessLines.push('int main() {');
+
+  // If member function, construct receiver class instance
+  let receiverName = '';
+  if (targetFn.className) {
+    const cls = classMap.get(targetFn.className);
+    receiverName = '_ct_instance';
+    if (cls && !cls.hasDefaultCtor && cls.constructors.length > 0) {
+      const ctorArgs = cls.constructors[0].params
+        .map((p, idx) => {
+          const b = cleanBaseType(p.type);
+          if (b === 'string') return '"demo"';
+          if (b === 'bool') return 'true';
+          if (b === 'double' || b === 'float') return '1.5';
+          return String((idx + 1) * 10);
+        })
+        .join(', ');
+      harnessLines.push(`    ${targetFn.className} ${receiverName}(${ctorArgs});`);
+    } else {
+      harnessLines.push(`    ${targetFn.className} ${receiverName};`);
+    }
+  }
+
+  const callExprs: string[] = [];
+  effectiveArgs.forEach((arg, idx) => {
+    const varName = `_ct_in_${arg.paramName.replace(/[^A-Za-z0-9_]/g, '') || idx}`;
+    const { setupLines, callExpr } = buildArgSetup(arg, varName, classMap);
+    harnessLines.push(...setupLines);
+    callExprs.push(callExpr);
+  });
+
+  const invocation = receiverName
+    ? `${receiverName}.${targetFn.name}(${callExprs.join(', ')})`
+    : `${targetFn.name}(${callExprs.join(', ')})`;
+
+  if (targetFn.returnType === 'void') {
+    harnessLines.push(`    ${invocation};`);
+  } else {
+    harnessLines.push(`    auto _ct_result = ${invocation};`);
+  }
+  harnessLines.push('    return 0;');
+  harnessLines.push('}');
+
+  return {
+    code: `${renamedSource}\n${harnessLines.join('\n')}`,
+  };
+}

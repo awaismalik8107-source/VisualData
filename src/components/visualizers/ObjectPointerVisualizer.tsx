@@ -531,39 +531,74 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep }) => 
         )}
       </InteractiveCanvas>
 
-      {/* Progressive Disclosure Inspector Popover (only shown on hover/click of an object) */}
+      {/* Enhanced Unobtrusive Object Inspector (shown on hover/click) */}
       {inspectedObj && (
         <div
           className="inspector-popover"
           style={{
             position: 'absolute',
-            bottom: 10,
-            left: 10,
-            background: 'var(--bg-surface)',
+            bottom: 12,
+            left: 12,
+            background: 'var(--bg-panel)',
             border: '1px solid var(--border-strong)',
-            borderRadius: 3,
-            padding: '8px 10px',
-            fontFamily: 'var(--font-mono)',
-            fontSize: 11,
-            minWidth: 210,
-            boxShadow: 'var(--shadow-subtle)',
+            borderRadius: 8,
+            padding: '10px 12px',
+            fontSize: 12,
+            minWidth: 240,
+            maxWidth: 310,
+            boxShadow: 'var(--shadow-popover)',
             zIndex: 6,
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4, gap: 12 }}>
-            <strong>{inspectedObj.className}</strong>
-            <span style={{ color: 'var(--text-muted)' }}>{inspectedObj.address}</span>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6, gap: 10 }}>
+            <span style={{ fontWeight: 600 }}>{inspectedObj.className}</span>
+            <span
+              style={{
+                fontSize: 10.5,
+                padding: '1px 6px',
+                borderRadius: 4,
+                background: 'var(--bg-elevated)',
+                color: 'var(--text-secondary)',
+              }}
+            >
+              Heap
+            </span>
           </div>
-          {inspectedObj.allFields.map((f) => (
-            <div key={f.name} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, color: 'var(--text-secondary)' }}>
-              <span>{f.name}</span>
-              <span style={{ color: 'var(--text-primary)' }}>{fmtDetailed(f.value)}</span>
+
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 3, marginBottom: 6 }}>
+            {inspectedObj.allFields.map((f) => (
+              <div
+                key={f.name}
+                className="mono"
+                style={{ display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 11.5 }}
+              >
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  {f.name} <span style={{ color: 'var(--text-muted)', fontSize: 10 }}>({f.value.type})</span>
+                </span>
+                <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{fmtDetailed(f.value)}</span>
+              </div>
+            ))}
+          </div>
+
+          <div style={{ borderTop: '1px solid var(--border)', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 2, fontSize: 11, color: 'var(--text-muted)' }}>
+            <div className="mono">
+              Address: {inspectedObj.address.startsWith('0x') ? inspectedObj.address : `sym:${inspectedObj.address}`}
             </div>
-          ))}
-          <div style={{ marginTop: 4, fontSize: 10, color: 'var(--text-muted)' }}>
-            {inspectedObj.freed
-              ? `Allocated L${inspectedObj.allocatedAtLine} · Deleted L${inspectedObj.freedAtLine}`
-              : `Allocated at line ${inspectedObj.allocatedAtLine}`}
+            <div>
+              {inspectedObj.freed
+                ? `Allocated line ${inspectedObj.allocatedAtLine} · Deleted line ${inspectedObj.freedAtLine}`
+                : `Allocated at line ${inspectedObj.allocatedAtLine}`}
+            </div>
+            <div>
+              Incoming refs: {inspectedObj.pointers.length > 0 ? inspectedObj.pointers.map((p) => p.name).join(', ') : 'none'}
+            </div>
+            <div>
+              Outgoing refs:{' '}
+              {inspectedObj.allFields
+                .filter((f) => f.isPointer && f.pointsTo)
+                .map((f) => `${f.name}→${f.pointsTo!.slice(-6)}`)
+                .join(', ') || 'none'}
+            </div>
           </div>
         </div>
       )}

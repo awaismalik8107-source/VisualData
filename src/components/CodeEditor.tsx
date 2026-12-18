@@ -127,32 +127,67 @@ const CPP_COMPLETIONS: Completion[] = [
   { label: 'return', type: 'keyword' },
   { label: 'while', type: 'keyword' },
   { label: 'for', type: 'keyword', apply: 'for (int i = 0; i < n; i++) {\n    \n}' },
-  { label: 'push_back', type: 'method' },
-  { label: 'size', type: 'method', apply: 'size()' },
-  { label: 'empty', type: 'method', apply: 'empty()' },
 ];
 
-// Refined monochromatic syntax highlighting (high contrast, zero garish colors)
-const darkHighlight = HighlightStyle.define([
-  { tag: tags.keyword, color: '#ffffff', fontWeight: '600' },
-  { tag: [tags.typeName, tags.className], color: '#e5e5e5', fontWeight: '600' },
-  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#f0f0f0' },
-  { tag: tags.number, color: '#d4d4d4' },
-  { tag: tags.string, color: '#b8b8b8' },
-  { tag: tags.comment, color: '#6e6e6e', fontStyle: 'italic' },
-  { tag: tags.operator, color: '#c0c0c0' },
-  { tag: tags.meta, color: '#a8a8a8' },
+const STL_MEMBER_COMPLETIONS: Record<string, Completion[]> = {
+  vector: [
+    { label: 'push_back', type: 'method', detail: 'void push_back(val)' },
+    { label: 'pop_back', type: 'method', detail: 'void pop_back()' },
+    { label: 'size', type: 'method', detail: 'size_t size()' },
+    { label: 'empty', type: 'method', detail: 'bool empty()' },
+    { label: 'front', type: 'method', detail: 'T& front()' },
+    { label: 'back', type: 'method', detail: 'T& back()' },
+    { label: 'begin', type: 'method', detail: 'iterator begin()' },
+    { label: 'end', type: 'method', detail: 'iterator end()' },
+    { label: 'clear', type: 'method', detail: 'void clear()' },
+  ],
+  stack: [
+    { label: 'push', type: 'method', detail: 'void push(val)' },
+    { label: 'pop', type: 'method', detail: 'void pop()' },
+    { label: 'top', type: 'method', detail: 'T& top()' },
+    { label: 'size', type: 'method', detail: 'size_t size()' },
+    { label: 'empty', type: 'method', detail: 'bool empty()' },
+  ],
+  queue: [
+    { label: 'push', type: 'method', detail: 'void push(val)' },
+    { label: 'pop', type: 'method', detail: 'void pop()' },
+    { label: 'front', type: 'method', detail: 'T& front()' },
+    { label: 'back', type: 'method', detail: 'T& back()' },
+    { label: 'size', type: 'method', detail: 'size_t size()' },
+    { label: 'empty', type: 'method', detail: 'bool empty()' },
+  ],
+  string: [
+    { label: 'length', type: 'method', detail: 'size_t length()' },
+    { label: 'size', type: 'method', detail: 'size_t size()' },
+    { label: 'empty', type: 'method', detail: 'bool empty()' },
+    { label: 'substr', type: 'method', detail: 'string substr(pos, len)' },
+    { label: 'push_back', type: 'method', detail: 'void push_back(char)' },
+  ],
+};
+
+// Refined, readable syntax highlighting on clean white background
+const lightHighlight = HighlightStyle.define([
+  { tag: tags.keyword, color: '#7c3aed', fontWeight: '500' },
+  { tag: [tags.typeName, tags.className], color: '#0f766e', fontWeight: '500' },
+  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#1d4ed8' },
+  { tag: tags.number, color: '#b45309' },
+  { tag: tags.string, color: '#15803d' },
+  { tag: tags.comment, color: '#737373', fontStyle: 'italic' },
+  { tag: tags.operator, color: '#525252' },
+  { tag: tags.meta, color: '#9333ea' },
+  { tag: tags.variableName, color: '#171717' },
 ]);
 
-const lightHighlight = HighlightStyle.define([
-  { tag: tags.keyword, color: '#0a0a0a', fontWeight: '600' },
-  { tag: [tags.typeName, tags.className], color: '#1c1c1c', fontWeight: '600' },
-  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#242424' },
-  { tag: tags.number, color: '#3a3a3a' },
-  { tag: tags.string, color: '#525252' },
-  { tag: tags.comment, color: '#8a8a8a', fontStyle: 'italic' },
-  { tag: tags.operator, color: '#242424' },
-  { tag: tags.meta, color: '#555555' },
+const darkHighlight = HighlightStyle.define([
+  { tag: tags.keyword, color: '#c4b5fd', fontWeight: '500' },
+  { tag: [tags.typeName, tags.className], color: '#5eead4', fontWeight: '500' },
+  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName)], color: '#93c5fd' },
+  { tag: tags.number, color: '#fcd34d' },
+  { tag: tags.string, color: '#86efac' },
+  { tag: tags.comment, color: '#737373', fontStyle: 'italic' },
+  { tag: tags.operator, color: '#a3a3a3' },
+  { tag: tags.meta, color: '#d8b4fe' },
+  { tag: tags.variableName, color: '#f5f5f5' },
 ]);
 
 function getLangExtension(lang: SupportedLanguage) {
@@ -167,6 +202,24 @@ function fmtHoverVal(v: TracedValue): string {
   if (v.kind === 'pointer') return v.pointsTo ? `${v.pointsTo}${v.dangling ? ' (dangling!)' : ''}` : 'nullptr';
   if (v.kind === 'array') return `[${(v.elements || []).slice(0, 6).map((e) => String(e.value ?? '')).join(', ')}]`;
   return String(v.value ?? v.type);
+}
+
+/**
+ * Infers variable -> base type bindings from C++ source for context-aware member completion (`head->`, `arr.`).
+ */
+function inferVarTypes(docText: string): Map<string, string> {
+  const map = new Map<string, string>();
+  const regex = /\b(?:const\s+)?(?:std::)?([A-Za-z_][A-Za-z0-9_]*)(?:\s*<[^>]+>)?\s*[*&]*\s+([A-Za-z_][A-Za-z0-9_]*)\b/g;
+  const skip = new Set(['return', 'if', 'else', 'for', 'while', 'class', 'struct', 'new', 'delete', 'using', 'namespace']);
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(docText)) !== null) {
+    const typeName = m[1];
+    const varName = m[2];
+    if (!skip.has(typeName) && !skip.has(varName)) {
+      map.set(varName, typeName);
+    }
+  }
+  return map;
 }
 
 export const CodeEditor: React.FC<CodeEditorProps> = ({
@@ -224,7 +277,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       if (start === end) return null;
       const word = text.slice(start - from, end - from);
 
-      // 1. Live runtime variable inspection
       const step = stepRef.current;
       if (step) {
         const top = step.callStack[step.callStack.length - 1];
@@ -236,15 +288,14 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
             above: true,
             create() {
               const dom = document.createElement('div');
-              dom.style.padding = '5px 8px';
-              dom.innerHTML = `<div><strong>${found.name}</strong> : ${found.type}</div><div>value = ${fmtHoverVal(found.value)}</div><div style="opacity:0.65">addr ${found.address}</div>`;
+              dom.style.padding = '6px 10px';
+              dom.innerHTML = `<div style="font-family:var(--font-mono)"><strong>${found.name}</strong> : ${found.type}</div><div style="font-family:var(--font-mono);margin-top:2px">= ${fmtHoverVal(found.value)}</div><div style="font-size:10px;color:var(--text-muted);margin-top:2px">${found.address}</div>`;
               return { dom };
             },
           };
         }
       }
 
-      // 2. Static class / function hover info
       const analysis = analysisRef.current;
       const cls = analysis.classes.find((c) => c.name === word);
       if (cls) {
@@ -254,7 +305,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           above: true,
           create() {
             const dom = document.createElement('div');
-            dom.style.padding = '5px 8px';
+            dom.style.padding = '6px 10px';
             dom.textContent = `${cls.kind} ${cls.name} (line ${cls.line}) · ${cls.attributes.length} field(s)`;
             return { dom };
           },
@@ -269,8 +320,8 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           above: true,
           create() {
             const dom = document.createElement('div');
-            dom.style.padding = '5px 8px';
-            dom.textContent = `${fn.returnType} ${fn.name}(${fn.params}) — defined at line ${fn.line}`;
+            dom.style.padding = '6px 10px';
+            dom.textContent = `${fn.returnType} ${fn.name}(${fn.params}) — line ${fn.line}`;
             return { dom };
           },
         };
@@ -284,14 +335,60 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         language === 'cpp'
           ? [
               (ctx) => {
+                const docText = ctx.state.doc.toString();
+                // 1. Member completion after `head->` or `obj.`
+                const memberMatch = ctx.matchBefore(/([A-Za-z_][A-Za-z0-9_]*)\s*(->|\.)\s*([A-Za-z0-9_]*)/);
+                if (memberMatch) {
+                  const m = memberMatch.text.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*(->|\.)\s*([A-Za-z0-9_]*)$/);
+                  if (m) {
+                    const objName = m[1];
+                    const typed = m[3] || '';
+                    const varTypes = inferVarTypes(docText);
+                    const typeName = varTypes.get(objName);
+                    const cls = typeName ? analysisRef.current.classes.find((c) => c.name === typeName) : undefined;
+                    const memberFrom = memberMatch.to - typed.length;
+
+                    if (cls) {
+                      const opts: Completion[] = cls.attributes.map((a) => ({
+                        label: a.name,
+                        type: 'property',
+                        detail: a.type,
+                      }));
+                      if (opts.length > 0) return { from: memberFrom, options: opts };
+                    }
+                    if (typeName && STL_MEMBER_COMPLETIONS[typeName]) {
+                      return { from: memberFrom, options: STL_MEMBER_COMPLETIONS[typeName] };
+                    }
+                  }
+                }
+
+                // 2. General identifier / class / function / variable completion
                 const word = ctx.matchBefore(/[A-Za-z_]\w*/);
                 if (!word || (word.from === word.to && !ctx.explicit)) return null;
-                const dynamicOptions: Completion[] = [
-                  ...analysisRef.current.classes.map((c) => ({ label: c.name, type: 'class', detail: c.kind })),
-                  ...analysisRef.current.functions.map((f) => ({ label: f.name, type: 'function', detail: f.returnType })),
-                  ...CPP_COMPLETIONS,
-                ];
-                return { from: word.from, options: dynamicOptions };
+
+                const varTypes = inferVarTypes(docText);
+                const varOpts: Completion[] = Array.from(varTypes.entries()).map(([name, t]) => ({
+                  label: name,
+                  type: 'variable',
+                  detail: t,
+                }));
+
+                const fnOpts: Completion[] = analysisRef.current.functions.map((f) => ({
+                  label: f.name,
+                  type: 'function',
+                  detail: `(${f.params}) -> ${f.returnType}`,
+                }));
+
+                const clsOpts: Completion[] = analysisRef.current.classes.map((c) => ({
+                  label: c.name,
+                  type: 'class',
+                  detail: c.kind,
+                }));
+
+                return {
+                  from: word.from,
+                  options: [...varOpts, ...clsOpts, ...fnOpts, ...CPP_COMPLETIONS],
+                };
               },
             ]
           : undefined,

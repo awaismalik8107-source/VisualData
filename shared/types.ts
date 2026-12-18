@@ -169,12 +169,55 @@ export interface TraceResponse {
   limitations: string[];
 }
 
+export type InputPreset = 'normal' | 'empty' | 'single' | 'multiple' | 'edge' | 'custom';
+
+export interface FunctionParamInfo {
+  name: string;
+  type: string;
+  raw: string;
+  isReference: boolean;
+  isPointer: boolean;
+  isConst: boolean;
+}
+
+export interface DetectedFunctionInfo {
+  id: string;
+  name: string;
+  className?: string;
+  returnType: string;
+  params: FunctionParamInfo[];
+  signature: string;
+  line: number;
+  isOverloaded: boolean;
+}
+
+export interface GeneratedArgInput {
+  paramName: string;
+  paramType: string;
+  kind: 'primitive' | 'string' | 'array' | 'matrix' | 'linked-list' | 'tree' | 'stack' | 'queue' | 'object' | 'raw';
+  value: string; // Editable representation e.g. "10, 20, 30" or "5"
+  label: string;
+  isTestInput: boolean;
+  limitation?: string;
+}
+
+export interface FunctionFocusConfig {
+  functionId: string;
+  functionName: string;
+  className?: string;
+  signature: string;
+  preset: InputPreset;
+  args: GeneratedArgInput[];
+  instanceArgs?: GeneratedArgInput[];
+}
+
 export interface ExecuteRequest {
   code: string;
   language: SupportedLanguage;
   stdin?: string;
   maxSteps?: number;
   timeoutMs?: number;
+  functionFocus?: FunctionFocusConfig | null;
 }
 
 export interface AIProviderConfig {

@@ -13,6 +13,7 @@ import type {
 } from '../../shared/types.js';
 import { instrumentCpp } from './cppInstrumenter.js';
 import { enrichTraceSteps } from './traceAnalyzer.js';
+import { buildFunctionFocusHarness } from './functionHarness.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUNTIME_DIR = path.resolve(process.cwd(), 'server/runtime');
@@ -218,16 +219,65 @@ export async function checkCppSyntax(code: string): Promise<CompilerDiagnostic[]
   }
 }
 
+function deduplicateDiagnostics(diags: CompilerDiagnostic[]): CompilerDiagnostic[] {
+  const seen = new Set<string>();
+  const perLineCount = new Map<number, number>();
+  const out: CompilerDiagnostic[] = [];
+
+  // Prioritize errors before warnings/notes
+  const sorted = [...diags].sort((a, b) => {
+    const rank = (s: string) => (s === 'error' ? 0 : s === 'warning' ? 1 : 2);
+    return rank(a.severity) - rank(b.severity) || a.line - b.line;
+  });
+
+  for (const d of sorted) {
+    const key = `${d.line}:${d.severity}:${d.message}`;
+    if (seen.has(key)) continue;
+    const count = perLineCount.get(d.line) || 0;
+    // Suppress cascading follow-on errors on the same line
+    if (count >= 2) continue;
+    seen.add(key);
+    perLineCount.set(d.line, count + 1);
+    out.push(d);
+    if (out.length >= 8) break;
+  }
+  return out;
+}
+
 export async function executeCpp(req: ExecuteRequest): Promise<TraceResponse> {
   const tc = await detectToolchain();
   const maxSteps = Math.min(Math.max(req.maxSteps ?? 1500, 50), 8000);
   const timeoutMs = Math.min(Math.max(req.timeoutMs ?? 5000, 500), 15000);
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codetrace-run-'));
 
+  let effectiveCode = req.code;
+  if (req.functionFocus) {
+    const harness = buildFunctionFocusHarness(req.code, req.functionFocus);
+    if (harness.error) {
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      return {
+        ok: false,
+        language: 'cpp',
+        compiler: tc.label,
+        compileTimeMs: 0,
+        executionTimeMs: 0,
+        diagnostics: [{ line: 1, column: 1, severity: 'error', message: harness.error }],
+        memoryLeaks: [],
+        danglingWarnings: [],
+        stdout: '',
+        steps: [],
+        truncated: false,
+        detectedStructures: [],
+        limitations: [harness.error],
+      };
+    }
+    effectiveCode = harness.code;
+  }
+
   const compileStart = Date.now();
   try {
-    // 1. Instrument user C++ code
-    const instrumented = instrumentCpp(req.code);
+    // 1. Instrument user C++ code (or temporary function focus harness)
+    const instrumented = instrumentCpp(effectiveCode);
     const srcFile = path.join(tempDir, 'instrumented.cpp');
     const exeFile = path.join(tempDir, process.platform === 'win32' ? 'program.exe' : 'program');
     const traceFile = path.join(tempDir, 'trace.ndjson');
@@ -263,7 +313,7 @@ export async function executeCpp(req: ExecuteRequest): Promise<TraceResponse> {
 
     if (compileRes.code !== 0) {
       // Run syntax check on the clean original code to get exact user line numbers
-      let diagnostics = await compileRawCheck(tc, tempDir, req.code);
+      let diagnostics = deduplicateDiagnostics(await compileRawCheck(tc, tempDir, req.code));
       if (diagnostics.length === 0) {
         diagnostics = [
           {
@@ -405,7 +455,13 @@ export async function executeCpp(req: ExecuteRequest): Promise<TraceResponse> {
     }
 
     const sourceLines = req.code.replace(/\r\n/g, '\n').split('\n');
-    const enriched = enrichTraceSteps(rawSteps, sourceLines);
+    const filteredSteps =
+      req.functionFocus && rawSteps.some((s) => s.line <= sourceLines.length)
+        ? rawSteps
+            .filter((s) => s.line <= sourceLines.length)
+            .map((s, idx) => ({ ...s, index: idx }))
+        : rawSteps;
+    const enriched = enrichTraceSteps(filteredSteps, sourceLines);
 
     return {
       ok: true,

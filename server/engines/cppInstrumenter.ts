@@ -510,6 +510,7 @@ export function instrumentCpp(source: string): InstrumentResult {
   const functions: string[] = [];
   let braceDepth = 0;
   let inStructDepth = -1;
+  let currentStructName = '';
   let activeFunc: FunctionContext | null = null;
   let pendingFuncHeader: {
     name: string;
@@ -537,13 +538,48 @@ export function instrumentCpp(source: string): InstrumentResult {
       continue;
     }
 
-    // Track top-level struct/class blocks so we don't instrument inside struct definitions
-    if (braceDepth === 0 && /^(struct|class|enum|union)\s+[A-Za-z_][A-Za-z0-9_]*\b/.test(sTrim) && !sTrim.endsWith(';')) {
+    // Track top-level struct/class blocks
+    const structStartMatch =
+      braceDepth === 0 ? sTrim.match(/^(struct|class|enum|union)\s+([A-Za-z_][A-Za-z0-9_]*)\b/) : null;
+    if (structStartMatch && !sTrim.endsWith(';')) {
       inStructDepth = 0;
+      currentStructName = structStartMatch[2];
     }
 
     const opens = (line.stripped.match(/\{/g) || []).length;
     const closes = (line.stripped.match(/\}/g) || []).length;
+
+    // Detect member function inside a struct/class (depth 1, excluding constructors/destructors)
+    if (inStructDepth !== -1 && braceDepth === 1 && !activeFunc) {
+      const mfnMatch = sTrim.match(
+        /^(?:virtual\s+|static\s+|inline\s+)?([A-Za-z_][A-Za-z0-9_:<>\s*&]*?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^;]*)\)\s*(const)?\s*\{\s*$/
+      );
+      if (
+        mfnMatch &&
+        !CONTROL_KEYWORDS.has(mfnMatch[2]) &&
+        mfnMatch[2] !== currentStructName &&
+        !sTrim.startsWith('~')
+      ) {
+        const returnType = mfnMatch[1].trim();
+        const fnName = `${currentStructName}::${mfnMatch[2].trim()}`;
+        const params = parseParams(mfnMatch[3] || '');
+        functions.push(fnName);
+        activeFunc = {
+          name: fnName,
+          returnType,
+          braceDepthAtBody: 2,
+          isVoid: returnType === 'void',
+          isRefReturn: returnType.endsWith('&'),
+        };
+        out.push(line.text);
+        out.push(`    CT_FUNC("${escapeCppString(fnName)}", ${line.lineNo});`);
+        for (const p of params) {
+          out.push(`    CT_PARAM(${p.name}, "${escapeCppString(p.type)}");`);
+        }
+        braceDepth += opens - closes;
+        continue;
+      }
+    }
 
     // Detect top-level function definition
     if (braceDepth === 0 && inStructDepth === -1 && !pendingFuncHeader) {
@@ -587,8 +623,13 @@ export function instrumentCpp(source: string): InstrumentResult {
     }
 
     // Handle opening brace on its own line for pending function
-    if (pendingFuncHeader && sTrim.startsWith('{')) {
-      const fn = pendingFuncHeader;
+    if (pendingFuncHeader !== null && sTrim.startsWith('{')) {
+      const fn: {
+        name: string;
+        returnType: string;
+        params: Array<{ name: string; type: string }>;
+        startLine: number;
+      } = pendingFuncHeader;
       pendingFuncHeader = null;
       functions.push(fn.name);
       activeFunc = {
@@ -607,13 +648,14 @@ export function instrumentCpp(source: string): InstrumentResult {
       continue;
     }
 
-    // Inside struct definition: emit verbatim, and append serializer after closing line
-    if (inStructDepth !== -1) {
+    // Inside struct definition (outside member function bodies): emit verbatim, and append serializer after closing line
+    if (inStructDepth !== -1 && !activeFunc) {
       out.push(line.text);
       braceDepth += opens - closes;
       if (braceDepth <= 0) {
         braceDepth = 0;
         inStructDepth = -1;
+        currentStructName = '';
       }
       const ser = serializerAfterLine.get(line.lineNo);
       if (ser) out.push(ser);
