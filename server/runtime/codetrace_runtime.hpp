@@ -147,6 +147,35 @@ class CoutCaptureBuf : public std::streambuf {
   std::string* buf_;
 };
 
+class CinInterceptBuf : public std::streambuf {
+ public:
+  CinInterceptBuf(std::streambuf* orig, std::function<void()> onNeedInput)
+      : orig_(orig), onNeedInput_(std::move(onNeedInput)) {}
+
+ protected:
+  int underflow() override {
+    if (gptr() < egptr()) return traits_type::to_int_type(*gptr());
+    if (onNeedInput_) onNeedInput_();
+    if (!orig_) return traits_type::eof();
+    lineBuf_.clear();
+    int ch = orig_->sbumpc();
+    if (ch == traits_type::eof()) return traits_type::eof();
+    lineBuf_.push_back(static_cast<char>(ch));
+    while (ch != '\n') {
+      ch = orig_->sbumpc();
+      if (ch == traits_type::eof()) break;
+      lineBuf_.push_back(static_cast<char>(ch));
+    }
+    setg(lineBuf_.data(), lineBuf_.data(), lineBuf_.data() + lineBuf_.size());
+    return traits_type::to_int_type(*gptr());
+  }
+
+ private:
+  std::streambuf* orig_;
+  std::function<void()> onNeedInput_;
+  std::string lineBuf_;
+};
+
 class Runtime {
  public:
   static Runtime& instance() {
@@ -169,10 +198,19 @@ class Runtime {
     origCout_ = std::cout.rdbuf();
     captureBuf_ = std::make_unique<CoutCaptureBuf>(origCout_, &stdoutAcc_);
     std::cout.rdbuf(captureBuf_.get());
+    const char* interactiveEnv = std::getenv("CODETRACE_INTERACTIVE");
+    if (interactiveEnv && std::strcmp(interactiveEnv, "1") == 0) {
+      origCin_ = std::cin.rdbuf();
+      cinBuf_ = std::make_unique<CinInterceptBuf>(origCin_, [this]() { emitWaitingInput(); });
+      std::cin.rdbuf(cinBuf_.get());
+    }
     installCrashHandlers();
   }
 
   ~Runtime() {
+    if (origCin_) {
+      std::cin.rdbuf(origCin_);
+    }
     if (origCout_) {
       std::cout.rdbuf(origCout_);
     }
@@ -181,6 +219,14 @@ class Runtime {
       traceFile_.flush();
       traceFile_.close();
     }
+  }
+
+  void emitWaitingInput() {
+    if (!traceFile_.is_open()) return;
+    std::cout.flush();
+    traceFile_ << "{\"record\":\"waiting_input\",\"line\":" << lastLine_
+               << ",\"stdout\":\"" << json_escape(stdoutAcc_) << "\"}\n";
+    traceFile_.flush();
   }
 
   bool isFreed(const void* ptr) const {
@@ -550,6 +596,8 @@ class Runtime {
   std::ofstream traceFile_;
   std::streambuf* origCout_ = nullptr;
   std::unique_ptr<CoutCaptureBuf> captureBuf_;
+  std::streambuf* origCin_ = nullptr;
+  std::unique_ptr<CinInterceptBuf> cinBuf_;
   std::string stdoutAcc_;
   std::vector<FrameRecord> stack_;
   std::vector<VarBinding> globals_;
@@ -862,6 +910,8 @@ std::string to_traced_json(const T& val) {
 #define CT_FUNC(name, line) ::ct::FrameScope _ct_scope_##__LINE__(name, line)
 #define CT_PARAM(var, typeStr) ::ct::Runtime::instance().registerVar(#var, typeStr, var, true)
 #define CT_VAR(var, typeStr) ::ct::Runtime::instance().registerVar(#var, typeStr, var, false)
+#define CT_MEMBER(var, typeStr) ::ct::Runtime::instance().registerVar(#var, typeStr, this->var, false)
+#define CT_WAIT_INPUT() ::ct::Runtime::instance().emitWaitingInput()
 #define CT_STEP(line, kind, detail) ::ct::Runtime::instance().step(line, kind, detail)
 #define CT_RET(line, expr) return ::ct::Runtime::instance().recordReturn(line, (expr))
 #define CT_RET_VOID(line) do { ::ct::Runtime::instance().recordVoidReturn(line); return; } while (0)

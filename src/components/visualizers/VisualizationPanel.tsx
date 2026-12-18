@@ -1,9 +1,11 @@
 import React from 'react';
-import { SlidersHorizontal, CornerUpLeft } from 'lucide-react';
+import { SlidersHorizontal, CornerUpLeft, Repeat } from 'lucide-react';
 import type {
   DetectedStructure,
   FunctionFocusConfig,
+  LabelDisplayMode,
   MemoryLeakWarning,
+  RepeatMode,
   TraceStep,
   VisualizationKind,
 } from '../../../shared/types';
@@ -20,7 +22,10 @@ import { ClassDiagramView } from './ClassDiagramView';
 
 interface Props {
   vizMode: 'live' | 'play';
+  labelMode: LabelDisplayMode;
+  onSelectLabelMode: (mode: LabelDisplayMode) => void;
   functionFocus: FunctionFocusConfig | null;
+  onUpdateFunctionRepeat: (count: number, mode: RepeatMode) => void;
   onEditInputs: () => void;
   onExitFunctionFocus: () => void;
   step: TraceStep | null;
@@ -29,6 +34,7 @@ interface Props {
   selectedView: VisualizationKind;
   detectedStructures: DetectedStructure[];
   memoryLeaks: MemoryLeakWarning[];
+  platformWarnings?: string[];
   limitations: string[];
   cursorNote?: string;
   onSelectView: (view: VisualizationKind) => void;
@@ -48,7 +54,10 @@ const COMPACT_VIEWS: Array<{ id: VisualizationKind; label: string }> = [
 
 export const VisualizationPanel: React.FC<Props> = ({
   vizMode,
+  labelMode,
+  onSelectLabelMode,
   functionFocus,
+  onUpdateFunctionRepeat,
   onEditInputs,
   onExitFunctionFocus,
   step,
@@ -57,6 +66,7 @@ export const VisualizationPanel: React.FC<Props> = ({
   selectedView,
   detectedStructures,
   memoryLeaks,
+  platformWarnings = [],
   limitations,
   cursorNote,
   onSelectView,
@@ -88,6 +98,18 @@ export const VisualizationPanel: React.FC<Props> = ({
             ))}
           </select>
 
+          <select
+            className="select"
+            aria-label="Label display mode"
+            value={labelMode}
+            onChange={(e) => onSelectLabelMode(e.target.value as LabelDisplayMode)}
+            title="Choose how values and variable names are displayed"
+          >
+            <option value="combined">Combined (val = 25)</option>
+            <option value="value">Values (25)</option>
+            <option value="variable">Variables (val)</option>
+          </select>
+
           {functionFocus && (
             <>
               <span
@@ -108,6 +130,68 @@ export const VisualizationPanel: React.FC<Props> = ({
                     : `${functionFocus.functionName}()`}
                 </span>
               </span>
+
+              {/* Repeat Calls Control */}
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  height: 30,
+                  padding: '0 6px',
+                  borderRadius: 6,
+                  background: 'var(--bg-panel)',
+                  border: '1px solid var(--border)',
+                  fontSize: 12,
+                }}
+                title="Number of times to execute this function"
+              >
+                <Repeat size={12} strokeWidth={1.75} />
+                <span style={{ color: 'var(--text-secondary)' }}>Repeat:</span>
+                <button
+                  className="btn btn-ghost"
+                  style={{ height: 22, padding: '0 5px' }}
+                  disabled={(functionFocus.repeatCount ?? 1) <= 1}
+                  onClick={() =>
+                    onUpdateFunctionRepeat(
+                      Math.max(1, (functionFocus.repeatCount ?? 1) - 1),
+                      functionFocus.repeatMode ?? 'persistent'
+                    )
+                  }
+                >
+                  −
+                </button>
+                <span className="mono" style={{ minWidth: 16, textAlign: 'center', fontWeight: 600 }}>
+                  {functionFocus.repeatCount ?? 1}
+                </span>
+                <button
+                  className="btn btn-ghost"
+                  style={{ height: 22, padding: '0 5px' }}
+                  disabled={(functionFocus.repeatCount ?? 1) >= 10}
+                  onClick={() =>
+                    onUpdateFunctionRepeat(
+                      Math.min(10, (functionFocus.repeatCount ?? 1) + 1),
+                      functionFocus.repeatMode ?? 'persistent'
+                    )
+                  }
+                >
+                  +
+                </button>
+              </div>
+
+              {(functionFocus.repeatCount ?? 1) > 1 && (
+                <select
+                  className="select"
+                  aria-label="Repeat state mode"
+                  value={functionFocus.repeatMode ?? 'persistent'}
+                  onChange={(e) =>
+                    onUpdateFunctionRepeat(functionFocus.repeatCount ?? 1, e.target.value as RepeatMode)
+                  }
+                >
+                  <option value="persistent">Persistent State</option>
+                  <option value="independent">Independent Runs</option>
+                </select>
+              )}
 
               <button className="btn" onClick={onEditInputs}>
                 <SlidersHorizontal size={13} strokeWidth={1.75} />
@@ -194,10 +278,10 @@ export const VisualizationPanel: React.FC<Props> = ({
         </div>
       ) : (
         <>
-          {effectiveView === 'objects' && <ObjectPointerVisualizer step={step} prevStep={prevStep} />}
+          {effectiveView === 'objects' && <ObjectPointerVisualizer step={step} prevStep={prevStep} labelMode={labelMode} />}
           {effectiveView === 'linked-list' && (
             <>
-              <ObjectPointerVisualizer step={step} prevStep={prevStep} />
+              <ObjectPointerVisualizer step={step} prevStep={prevStep} labelMode={labelMode} />
               <LinkedListVisualizer step={step} />
             </>
           )}
@@ -212,6 +296,12 @@ export const VisualizationPanel: React.FC<Props> = ({
 
           {vizMode === 'play' && effectiveView !== 'recursion' && effectiveView !== 'memory' && (
             <RecursionMemoryVisualizer step={step} mode="recursion" memoryLeaks={memoryLeaks} />
+          )}
+
+          {platformWarnings.length > 0 && (
+            <div style={{ fontSize: 11.5, color: 'var(--text-secondary)', padding: '6px 10px', background: 'var(--bg-panel)', border: '1px solid var(--border)', borderRadius: 6 }}>
+              Platform note: {platformWarnings.join(' ')}
+            </div>
           )}
 
           {limitations.length > 0 && (

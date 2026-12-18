@@ -13,6 +13,7 @@ export interface InstrumentResult {
   code: string;
   structs: StructInfo[];
   functions: string[];
+  platformWarnings: string[];
 }
 
 interface RawLine {
@@ -206,9 +207,9 @@ function parseParams(paramStr: string): Array<{ name: string; type: string }> {
   return result;
 }
 
-function parseStructFields(bodyLines: RawLine[], isClass: boolean): StructFieldInfo[] {
+function parseStructFields(bodyLines: RawLine[], isClass: boolean, includePrivate = false): StructFieldInfo[] {
   const fields: StructFieldInfo[] = [];
-  let isPublic = !isClass;
+  let isPublic = !isClass || includePrivate;
   let innerDepth = 0;
 
   for (const line of bodyLines) {
@@ -221,7 +222,7 @@ function parseStructFields(bodyLines: RawLine[], isClass: boolean): StructFieldI
         continue;
       }
       if (/^(private|protected)\s*:/.test(s)) {
-        isPublic = false;
+        isPublic = includePrivate;
         continue;
       }
     }
@@ -371,8 +372,102 @@ function buildStructSerializer(info: StructInfo): string {
   return lines.join('\n');
 }
 
-function rewriteMemoryOps(lineText: string, lineNo: number): string {
-  let out = lineText;
+interface LineSegment {
+  kind: 'code' | 'literal' | 'comment';
+  text: string;
+}
+
+/**
+ * Token-aware C++ line segmenter: cleanly separates executable code from
+ * string literals, char literals, raw string literals, escaped quotes, and comments.
+ * Prevents rewriting keywords (`new`, `delete`, `return`, etc.) inside strings or comments.
+ */
+function segmentCppLine(lineText: string): LineSegment[] {
+  const segs: LineSegment[] = [];
+  let buf = '';
+  let i = 0;
+  const n = lineText.length;
+
+  const flushCode = () => {
+    if (buf.length > 0) {
+      segs.push({ kind: 'code', text: buf });
+      buf = '';
+    }
+  };
+
+  while (i < n) {
+    const ch = lineText[i];
+    const next = i + 1 < n ? lineText[i + 1] : '';
+
+    // Single-line comment //
+    if (ch === '/' && next === '/') {
+      flushCode();
+      segs.push({ kind: 'comment', text: lineText.slice(i) });
+      break;
+    }
+
+    // Inline block comment /* ... */
+    if (ch === '/' && next === '*') {
+      flushCode();
+      const end = lineText.indexOf('*/', i + 2);
+      if (end === -1) {
+        segs.push({ kind: 'comment', text: lineText.slice(i) });
+        break;
+      }
+      segs.push({ kind: 'comment', text: lineText.slice(i, end + 2) });
+      i = end + 2;
+      continue;
+    }
+
+    // Raw string literal R"delim(...)delim"
+    if (ch === 'R' && next === '"') {
+      const openParen = lineText.indexOf('(', i + 2);
+      if (openParen !== -1) {
+        const delim = lineText.slice(i + 2, openParen);
+        const closeSeq = `)${delim}"`;
+        const closeIdx = lineText.indexOf(closeSeq, openParen + 1);
+        flushCode();
+        if (closeIdx === -1) {
+          segs.push({ kind: 'literal', text: lineText.slice(i) });
+          break;
+        }
+        segs.push({ kind: 'literal', text: lineText.slice(i, closeIdx + closeSeq.length) });
+        i = closeIdx + closeSeq.length;
+        continue;
+      }
+    }
+
+    // String or char literal ("..." or '...') with backslash escapes
+    if (ch === '"' || ch === "'") {
+      flushCode();
+      const quote = ch;
+      let j = i + 1;
+      while (j < n) {
+        if (lineText[j] === '\\' && j + 1 < n) {
+          j += 2;
+          continue;
+        }
+        if (lineText[j] === quote) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      segs.push({ kind: 'literal', text: lineText.slice(i, j) });
+      i = j;
+      continue;
+    }
+
+    buf += ch;
+    i++;
+  }
+
+  flushCode();
+  return segs;
+}
+
+function rewriteCodeSegmentMemoryOps(codeText: string, lineNo: number): string {
+  let out = codeText;
 
   // delete[] expr;
   out = out.replace(/\bdelete\s*\[\s*\]\s*([^;]+);/g, (_m, expr) => {
@@ -410,6 +505,13 @@ function rewriteMemoryOps(lineText: string, lineNo: number): string {
   );
 
   return out;
+}
+
+function rewriteMemoryOps(lineText: string, lineNo: number): string {
+  const segments = segmentCppLine(lineText);
+  return segments
+    .map((seg) => (seg.kind === 'code' ? rewriteCodeSegmentMemoryOps(seg.text, lineNo) : seg.text))
+    .join('');
 }
 
 function classifyStep(strippedTrimmed: string): { kind: string; detail: string } {
@@ -455,8 +557,19 @@ export function instrumentCpp(source: string): InstrumentResult {
   }));
 
   // Pass 1: locate top-level structs/classes to emit serializers right after them
+  // Also record ALL fields (public + private) per class so member functions trace `this->field`.
   const structs: StructInfo[] = [];
   const serializerAfterLine = new Map<number, string>();
+  const classAllFields = new Map<string, StructFieldInfo[]>();
+  const platformWarnings: string[] = [];
+
+  for (const l of lines) {
+    if (/\bsystem\s*\(\s*"cls"\s*\)/i.test(l.text)) {
+      platformWarnings.push(
+        `Line ${l.lineNo}: system("cls") is Windows-specific and has no effect on Linux sandboxes.`
+      );
+    }
+  }
   {
     let depth = 0;
     let i = 0;
@@ -484,7 +597,11 @@ export function instrumentCpp(source: string): InstrumentResult {
             if (bodyLines.length > 0 && bodyLines[bodyLines.length - 1].lineNo === lines[j].lineNo) {
               bodyLines.pop();
             }
-            const fields = parseStructFields(bodyLines, isClass);
+            const fields = parseStructFields(bodyLines, isClass, false);
+            const allFields = parseStructFields(bodyLines, isClass, true);
+            if (allFields.length > 0) {
+              classAllFields.set(structName, allFields);
+            }
             if (fields.length > 0) {
               const info: StructInfo = { name: structName, fields, endLine: lines[j].lineNo };
               structs.push(info);
@@ -575,6 +692,12 @@ export function instrumentCpp(source: string): InstrumentResult {
         out.push(`    CT_FUNC("${escapeCppString(fnName)}", ${line.lineNo});`);
         for (const p of params) {
           out.push(`    CT_PARAM(${p.name}, "${escapeCppString(p.type)}");`);
+        }
+        const memberFields = classAllFields.get(currentStructName) || [];
+        for (const mf of memberFields) {
+          if (!params.some((p) => p.name === mf.name)) {
+            out.push(`    CT_MEMBER(${mf.name}, "${escapeCppString(mf.type)}");`);
+          }
         }
         braceDepth += opens - closes;
         continue;
@@ -814,5 +937,6 @@ export function instrumentCpp(source: string): InstrumentResult {
     code: out.join('\n'),
     structs,
     functions,
+    platformWarnings,
   };
 }

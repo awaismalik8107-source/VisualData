@@ -1,10 +1,11 @@
 import React, { useMemo, useRef, useState } from 'react';
-import type { HeapBlockSnapshot, TraceStep, TracedValue } from '../../../shared/types';
+import type { HeapBlockSnapshot, LabelDisplayMode, TraceStep, TracedValue } from '../../../shared/types';
 import { InteractiveCanvas } from './InteractiveCanvas';
 
 interface Props {
   step: TraceStep;
   prevStep: TraceStep | null;
+  labelMode?: LabelDisplayMode;
 }
 
 interface PointerRef {
@@ -25,6 +26,7 @@ interface DiagramObject {
   isLinkedNode: boolean;
   isDoubly: boolean;
   dataVal: string;
+  originLabel?: string;
   nextAddr: string | null;
   prevAddr: string | null;
   extraFields: Array<{ name: string; value: TracedValue; isPointer: boolean; pointsTo: string | null }>;
@@ -53,7 +55,7 @@ function fmtDetailed(v: TracedValue): string {
  * - Technical metadata (hex addresses, allocation line, raw fields) appears cleanly on hover/click.
  * - Ordinary deleted nodes appear calmly as silver dashed outlines, never as red errors.
  */
-export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep }) => {
+export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, labelMode = 'combined' }) => {
   const [dragOffsets, setDragOffsets] = useState<Record<string, { dx: number; dy: number }>>({});
   const [inspectedAddr, setInspectedAddr] = useState<string | null>(null);
   const dragRef = useRef<{
@@ -154,6 +156,7 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep }) => 
       isLinkedNode,
       isDoubly: Boolean(prevField),
       dataVal: dataField ? fmtCompact(dataField.value) : '—',
+      originLabel: h.originLabel,
       nextAddr: nextField?.pointsTo ?? null,
       prevAddr: prevField?.pointsTo ?? null,
       extraFields,
@@ -436,17 +439,21 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep }) => 
                       {/* Data / Next divider */}
                       <line x1={pos.w - 36} y1={0} x2={pos.w - 36} y2={nodeH} stroke="var(--border-strong)" />
 
-                      {/* Prominent Data Value */}
+                      {/* Prominent Data Value (respects Value / Variable / Combined mode) */}
                       <text
                         x={obj.isDoubly ? (32 + (pos.w - 36)) / 2 : (pos.w - 36) / 2}
-                        y={nodeH / 2 + 6}
+                        y={nodeH / 2 + 5}
                         textAnchor="middle"
                         fill="var(--text-primary)"
-                        fontSize="17"
+                        fontSize={obj.originLabel && labelMode === 'combined' ? '13' : '17'}
                         fontWeight="600"
                         fontFamily="var(--font-mono)"
                       >
-                        {obj.dataVal}
+                        {labelMode === 'variable'
+                          ? obj.originLabel || 'data'
+                          : labelMode === 'combined' && obj.originLabel
+                            ? `${obj.originLabel} = ${obj.dataVal}`
+                            : obj.dataVal}
                       </text>
 
                       {/* Next Pointer Compartment Dot */}

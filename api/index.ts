@@ -194,6 +194,60 @@ app.post('/api/execute', executionGuard, async (req, res) => {
   }
 });
 
+app.post('/api/session/start', executionGuard, async (req, res) => {
+  if (REMOTE_RUNNER) {
+    try {
+      res.json(await proxyToRunner('/api/session/start', req.body));
+      return;
+    } catch (err) {
+      res.status(502).json({
+        ok: false,
+        status: 'failed',
+        errorCategory: 'backend',
+        diagnostics: [{ line: 1, column: 1, severity: 'error', message: `Runner unreachable: ${String(err)}` }],
+      });
+      return;
+    }
+  }
+  // On stateless Vercel serverless without remote runner, fall back to standard sandbox execution
+  const body = req.body as ExecuteRequest;
+  if (body.language === 'cpp' && isVercelSandboxAvailable()) {
+    try {
+      res.json(await executeCppInVercelSandbox(body));
+      return;
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        status: 'failed',
+        errorCategory: 'backend',
+        diagnostics: [{ line: 1, column: 1, severity: 'error', message: String(err) }],
+      });
+      return;
+    }
+  }
+  res.json(await executeCpp(body));
+});
+
+app.post('/api/session/input', async (req, res) => {
+  if (REMOTE_RUNNER) {
+    res.json(await proxyToRunner('/api/session/input', req.body));
+    return;
+  }
+  res.status(400).json({
+    ok: false,
+    status: 'failed',
+    errorCategory: 'unsupported',
+    diagnostics: [{ line: 1, column: 1, severity: 'error', message: 'Live streaming stdin requires a persistent runner (local or CODETRACE_RUNNER_URL).' }],
+  });
+});
+
+app.post('/api/session/stop', async (req, res) => {
+  if (REMOTE_RUNNER) {
+    await proxyToRunner('/api/session/stop', req.body).catch(() => {});
+  }
+  res.json({ ok: true });
+});
+
 app.post('/api/ai/assist', async (req, res) => {
   try {
     res.json(await runAIAssistant(req.body as AIAssistRequest));

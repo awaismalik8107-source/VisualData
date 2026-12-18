@@ -159,21 +159,33 @@ export function buildFunctionFocusHarness(
     'int __ct_user_main('
   );
 
-  const effectiveArgs =
+  const repeatCount = Math.min(Math.max(focus.repeatCount ?? 1, 1), 10);
+  const repeatMode = focus.repeatMode ?? 'persistent';
+
+  const baseArgs =
     focus.args && focus.args.length === targetFn.params.length
       ? focus.args
       : generateTestInputsForFunction(targetFn, classes, focus.preset || 'normal');
 
-  const harnessLines: string[] = [];
-  harnessLines.push('');
-  harnessLines.push('// --- CodeTrace Temporary Function Focus Harness ---');
-  harnessLines.push('int main() {');
+  const getCallArgs = (callIdx: number): GeneratedArgInput[] => {
+    if (focus.perCallArgs && focus.perCallArgs[callIdx] && focus.perCallArgs[callIdx].length === targetFn.params.length) {
+      return focus.perCallArgs[callIdx];
+    }
+    if (callIdx === 0) return baseArgs;
+    // Automatically vary primitive scalar inputs across repeated calls (e.g. 10, 20, 30)
+    return baseArgs.map((arg) => {
+      if (arg.kind === 'primitive' && /^-?\d+$/.test(arg.value.trim())) {
+        const baseNum = Number(arg.value.trim());
+        const step = baseNum === 0 ? 10 : Math.max(5, Math.abs(baseNum));
+        return { ...arg, value: String(baseNum + callIdx * step) };
+      }
+      return arg;
+    });
+  };
 
-  // If member function, construct receiver class instance
-  let receiverName = '';
-  if (targetFn.className) {
+  const emitReceiver = (varName: string, indent: string): string[] => {
+    if (!targetFn.className) return [];
     const cls = classMap.get(targetFn.className);
-    receiverName = '_ct_instance';
     if (cls && !cls.hasDefaultCtor && cls.constructors.length > 0) {
       const ctorArgs = cls.constructors[0].params
         .map((p, idx) => {
@@ -184,29 +196,90 @@ export function buildFunctionFocusHarness(
           return String((idx + 1) * 10);
         })
         .join(', ');
-      harnessLines.push(`    ${targetFn.className} ${receiverName}(${ctorArgs});`);
-    } else {
-      harnessLines.push(`    ${targetFn.className} ${receiverName};`);
+      return [`${indent}${targetFn.className} ${varName}(${ctorArgs});`];
+    }
+    return [`${indent}${targetFn.className} ${varName};`];
+  };
+
+  const harnessLines: string[] = [];
+  harnessLines.push('');
+  harnessLines.push('// --- CodeTrace Temporary Function Focus Harness ---');
+  harnessLines.push('int main() {');
+
+  if (repeatMode === 'persistent') {
+    const receiverName = targetFn.className ? '_ct_instance' : '';
+    harnessLines.push(...emitReceiver(receiverName, '    '));
+
+    // Initialize reference/structure params ONCE so state persists across all calls
+    const persistentVarNames = new Map<number, string>();
+    const firstArgs = getCallArgs(0);
+    firstArgs.forEach((arg, idx) => {
+      const isStructOrRef =
+        arg.kind === 'linked-list' ||
+        arg.kind === 'tree' ||
+        arg.kind === 'array' ||
+        arg.kind === 'matrix' ||
+        arg.kind === 'stack' ||
+        arg.kind === 'queue' ||
+        arg.paramType.includes('&');
+      if (isStructOrRef) {
+        const varName = `_ct_in_${arg.paramName.replace(/[^A-Za-z0-9_]/g, '') || idx}`;
+        const { setupLines } = buildArgSetup(arg, varName, classMap);
+        harnessLines.push(...setupLines);
+        persistentVarNames.set(idx, varName);
+      }
+    });
+
+    for (let c = 0; c < repeatCount; c++) {
+      const callArgs = getCallArgs(c);
+      const callExprs: string[] = [];
+      callArgs.forEach((arg, idx) => {
+        if (persistentVarNames.has(idx)) {
+          callExprs.push(persistentVarNames.get(idx)!);
+        } else {
+          const varName = `_ct_c${c}_${arg.paramName.replace(/[^A-Za-z0-9_]/g, '') || idx}`;
+          const { setupLines, callExpr } = buildArgSetup(arg, varName, classMap);
+          harnessLines.push(...setupLines);
+          callExprs.push(callExpr);
+        }
+      });
+
+      const invocation = receiverName
+        ? `${receiverName}.${targetFn.name}(${callExprs.join(', ')})`
+        : `${targetFn.name}(${callExprs.join(', ')})`;
+
+      if (targetFn.returnType === 'void') {
+        harnessLines.push(`    ${invocation};`);
+      } else {
+        harnessLines.push(`    auto _ct_res_${c} = ${invocation};`);
+      }
+    }
+  } else {
+    // Independent Test Mode: fresh receiver & fresh inputs for every call
+    for (let c = 0; c < repeatCount; c++) {
+      harnessLines.push(`    {`);
+      const receiverName = targetFn.className ? `_ct_inst_${c}` : '';
+      harnessLines.push(...emitReceiver(receiverName, '        '));
+      const callArgs = getCallArgs(c);
+      const callExprs: string[] = [];
+      callArgs.forEach((arg, idx) => {
+        const varName = `_ct_i${c}_${arg.paramName.replace(/[^A-Za-z0-9_]/g, '') || idx}`;
+        const { setupLines, callExpr } = buildArgSetup(arg, varName, classMap);
+        harnessLines.push(...setupLines.map((l) => '    ' + l));
+        callExprs.push(callExpr);
+      });
+      const invocation = receiverName
+        ? `${receiverName}.${targetFn.name}(${callExprs.join(', ')})`
+        : `${targetFn.name}(${callExprs.join(', ')})`;
+      if (targetFn.returnType === 'void') {
+        harnessLines.push(`        ${invocation};`);
+      } else {
+        harnessLines.push(`        auto _ct_res_${c} = ${invocation};`);
+      }
+      harnessLines.push(`    }`);
     }
   }
 
-  const callExprs: string[] = [];
-  effectiveArgs.forEach((arg, idx) => {
-    const varName = `_ct_in_${arg.paramName.replace(/[^A-Za-z0-9_]/g, '') || idx}`;
-    const { setupLines, callExpr } = buildArgSetup(arg, varName, classMap);
-    harnessLines.push(...setupLines);
-    callExprs.push(callExpr);
-  });
-
-  const invocation = receiverName
-    ? `${receiverName}.${targetFn.name}(${callExprs.join(', ')})`
-    : `${targetFn.name}(${callExprs.join(', ')})`;
-
-  if (targetFn.returnType === 'void') {
-    harnessLines.push(`    ${invocation};`);
-  } else {
-    harnessLines.push(`    auto _ct_result = ${invocation};`);
-  }
   harnessLines.push('    return 0;');
   harnessLines.push('}');
 

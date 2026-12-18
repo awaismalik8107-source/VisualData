@@ -4,6 +4,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { AIAssistRequest, ExecuteRequest } from '../shared/types.js';
 import { checkCppSyntax, executeCpp, getCppToolchainStatus } from './engines/cppEngine.js';
+import {
+  sendInteractiveCppInput,
+  startInteractiveCppSession,
+  stopInteractiveCppSession,
+} from './engines/interactiveSession.js';
 import { executePython } from './engines/pythonEngine.js';
 import { runAIAssistant } from './services/aiAssistant.js';
 import { executionGuard } from './middleware/rateLimit.js';
@@ -115,6 +120,43 @@ app.post('/api/execute', executionGuard, async (req, res) => {
       limitations: [],
     });
   }
+});
+
+app.post('/api/session/start', executionGuard, async (req, res) => {
+  try {
+    const body = req.body as ExecuteRequest;
+    if (!body || typeof body.code !== 'string') {
+      res.status(400).json({ ok: false, error: 'Missing code payload' });
+      return;
+    }
+    if (body.language === 'cpp') {
+      res.json(await startInteractiveCppSession(body));
+      return;
+    }
+    res.json(await executePython(body));
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      status: 'failed',
+      errorCategory: 'backend',
+      diagnostics: [{ line: 1, column: 1, severity: 'error', message: err instanceof Error ? err.message : 'Session failed' }],
+    });
+  }
+});
+
+app.post('/api/session/input', async (req, res) => {
+  const { sessionId, input } = req.body as { sessionId?: string; input?: string };
+  if (!sessionId || typeof input !== 'string') {
+    res.status(400).json({ ok: false, error: 'Missing sessionId or input' });
+    return;
+  }
+  res.json(await sendInteractiveCppInput(sessionId, input));
+});
+
+app.post('/api/session/stop', (req, res) => {
+  const { sessionId } = req.body as { sessionId?: string };
+  if (sessionId) stopInteractiveCppSession(sessionId);
+  res.json({ ok: true });
 });
 
 app.post('/api/ai/assist', async (req, res) => {

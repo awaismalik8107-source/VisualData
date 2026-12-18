@@ -27,8 +27,11 @@ import type {
   AIProviderConfig,
   AssistantMode,
   DetectedFunctionInfo,
+  ExecutionStatus,
   FunctionFocusConfig,
   InputPreset,
+  LabelDisplayMode,
+  RepeatMode,
   SupportedLanguage,
   TraceResponse,
   VisualizationKind,
@@ -42,6 +45,7 @@ import { CompareModal } from './components/CompareModal';
 import { PracticeModal } from './components/PracticeModal';
 import { FunctionPickerModal } from './components/FunctionPickerModal';
 import { EditInputsModal } from './components/EditInputsModal';
+import { InteractiveInputModal } from './components/InteractiveInputModal';
 import { formatCode } from './utils/codeFormatter';
 import { analyzeCppStatic } from './utils/staticAnalyzer';
 import { selectCursorAwareStep } from './utils/cursorState';
@@ -100,6 +104,11 @@ export const App: React.FC = () => {
 
   // Execution & playback state
   const [running, setRunning] = useState<boolean>(false);
+  const [execStatus, setExecStatus] = useState<ExecutionStatus>('idle');
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [showInputModal, setShowInputModal] = useState<boolean>(false);
+  const [sendingInput, setSendingInput] = useState<boolean>(false);
+  const [labelMode, setLabelMode] = useState<LabelDisplayMode>('combined');
   const [trace, setTrace] = useState<TraceResponse | null>(null);
   const [lastValidTrace, setLastValidTrace] = useState<TraceResponse | null>(null);
   const [playStepIndex, setPlayStepIndex] = useState<number>(0);
@@ -170,22 +179,41 @@ export const App: React.FC = () => {
     document.documentElement.style.setProperty('--editor-font-size', `${fontSize}px`);
   }, [fontSize]);
 
+  // Detect if C++ code reads from stdin interactively (`cin >>`, `getline(cin`, `cin.get`, `scanf`)
+  const codeUsesInteractiveInput = useMemo(
+    () => language === 'cpp' && !stdin.trim() && /\b(cin\s*>>|getline\s*\(\s*(?:std::)?cin|cin\.get|scanf\s*\()/.test(code),
+    [code, language, stdin]
+  );
+
   // Execute with request cancellation so superseded compilations never overwrite newer results
   const executeTrace = useCallback(
     async (overrideFocus?: FunctionFocusConfig | null) => {
       if (abortRef.current) {
         abortRef.current.abort();
       }
+      if (activeSessionId) {
+        fetch('/api/session/stop', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: activeSessionId }),
+        }).catch(() => {});
+        setActiveSessionId(null);
+        setShowInputModal(false);
+      }
+
       const controller = new AbortController();
       abortRef.current = controller;
       const myReqId = ++reqIdRef.current;
 
       const activeFocus = overrideFocus !== undefined ? overrideFocus : functionFocus;
+      const useInteractive = codeUsesInteractiveInput && !activeFocus;
 
       setRunning(true);
+      setExecStatus('compiling');
       setPlaying(false);
       try {
-        const res = await fetch('/api/execute', {
+        const endpoint = useInteractive ? '/api/session/start' : '/api/execute';
+        const res = await fetch(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: controller.signal,
@@ -203,9 +231,19 @@ export const App: React.FC = () => {
         if (myReqId !== reqIdRef.current) return;
 
         setTrace(data);
-        if (data.ok && data.steps.length > 0) {
-          setLastValidTrace(data);
-          setPlayStepIndex(0);
+        if (data.status === 'waiting_input' && data.sessionId) {
+          setActiveSessionId(data.sessionId);
+          setShowInputModal(true);
+          setExecStatus('waiting_input');
+          if (data.steps.length > 0) setLastValidTrace(data);
+        } else {
+          setActiveSessionId(null);
+          setShowInputModal(false);
+          setExecStatus(data.ok ? 'completed' : 'failed');
+          if (data.ok && data.steps.length > 0) {
+            setLastValidTrace(data);
+            setPlayStepIndex(0);
+          }
         }
         if (!data.ok || data.runtimeError) {
           setBottomTab('errors');
@@ -213,9 +251,12 @@ export const App: React.FC = () => {
       } catch (err) {
         if ((err as Error)?.name === 'AbortError') return;
         if (myReqId !== reqIdRef.current) return;
+        setExecStatus('failed');
         setTrace({
           ok: false,
           language,
+          status: 'failed',
+          errorCategory: 'backend',
           compileTimeMs: 0,
           executionTimeMs: 0,
           diagnostics: [
@@ -240,8 +281,48 @@ export const App: React.FC = () => {
         }
       }
     },
-    [code, language, stdin, maxSteps, timeoutMs, functionFocus]
+    [code, language, stdin, maxSteps, timeoutMs, functionFocus, activeSessionId, codeUsesInteractiveInput]
   );
+
+  const handleSendInteractiveInput = async (value: string) => {
+    if (!activeSessionId) return;
+    setSendingInput(true);
+    setExecStatus('running');
+    try {
+      const res = await fetch('/api/session/input', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: activeSessionId, input: value }),
+      });
+      const data = (await res.json()) as TraceResponse;
+      setTrace(data);
+      if (data.steps.length > 0) setLastValidTrace(data);
+
+      if (data.status === 'waiting_input' && data.sessionId) {
+        setActiveSessionId(data.sessionId);
+        setExecStatus('waiting_input');
+      } else {
+        setActiveSessionId(null);
+        setShowInputModal(false);
+        setExecStatus(data.ok ? 'completed' : 'failed');
+      }
+    } finally {
+      setSendingInput(false);
+    }
+  };
+
+  const handleStopInteractiveSession = () => {
+    if (activeSessionId) {
+      fetch('/api/session/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: activeSessionId }),
+      }).catch(() => {});
+    }
+    setActiveSessionId(null);
+    setShowInputModal(false);
+    setExecStatus('paused');
+  };
 
   // Adaptive parser-aware debounced auto-execution (1.1s on complete boundaries, 2.5s if mid-edit)
   useEffect(() => {
@@ -301,6 +382,13 @@ export const App: React.FC = () => {
   };
 
   const handleApplyCustomInputs = (nextFocus: FunctionFocusConfig) => {
+    setFunctionFocus(nextFocus);
+    executeTrace(nextFocus);
+  };
+
+  const handleUpdateFunctionRepeat = (repeatCount: number, repeatMode: RepeatMode) => {
+    if (!functionFocus) return;
+    const nextFocus: FunctionFocusConfig = { ...functionFocus, repeatCount, repeatMode };
     setFunctionFocus(nextFocus);
     executeTrace(nextFocus);
   };
@@ -456,7 +544,10 @@ export const App: React.FC = () => {
   };
 
   const activeLine = vizMode === 'play' && currentStep ? currentStep.line : null;
-  const errorLine = trace?.runtimeError?.line ?? trace?.diagnostics[0]?.line ?? null;
+  const errorLine =
+    trace?.errorCategory === 'instrumentation'
+      ? null
+      : (trace?.runtimeError?.line ?? trace?.diagnostics.find((d) => d.line > 0)?.line ?? null);
   const problemCount = (trace?.diagnostics.length || 0) + (trace?.runtimeError ? 1 : 0);
   const categories = Array.from(new Set(EXAMPLE_LIBRARY.map((e) => e.category)));
 
@@ -514,10 +605,24 @@ export const App: React.FC = () => {
           >
             <span
               className={`status-dot ${
-                running ? 'updating' : isStaleTrace ? 'stale' : !autoLive ? 'paused' : ''
+                running || execStatus === 'waiting_input'
+                  ? 'updating'
+                  : isStaleTrace
+                    ? 'stale'
+                    : !autoLive
+                      ? 'paused'
+                      : ''
               }`}
             />
-            {running ? 'Updating…' : isStaleTrace ? 'Last valid' : autoLive ? 'Live' : 'Paused'}
+            {execStatus === 'waiting_input'
+              ? 'Waiting for input…'
+              : running
+                ? 'Compiling…'
+                : isStaleTrace
+                  ? 'Last valid'
+                  : autoLive
+                    ? 'Visualization ready'
+                    : 'Paused'}
           </button>
 
           {/* Visualize Function Button (beside Play Visualizer) */}
@@ -876,7 +981,10 @@ export const App: React.FC = () => {
             <div className="pane-body">
               <VisualizationPanel
                 vizMode={vizMode}
+                labelMode={labelMode}
+                onSelectLabelMode={setLabelMode}
                 functionFocus={functionFocus}
+                onUpdateFunctionRepeat={handleUpdateFunctionRepeat}
                 onEditInputs={() => setShowEditInputs(true)}
                 onExitFunctionFocus={handleExitFunctionFocus}
                 step={currentStep}
@@ -885,6 +993,7 @@ export const App: React.FC = () => {
                 selectedView={selectedView}
                 detectedStructures={displayTrace?.detectedStructures || []}
                 memoryLeaks={displayTrace?.memoryLeaks || []}
+                platformWarnings={displayTrace?.platformWarnings || []}
                 limitations={displayTrace?.limitations || []}
                 cursorNote={cursorSelection.note}
                 onSelectView={setSelectedView}
@@ -1009,6 +1118,19 @@ export const App: React.FC = () => {
         )}
       </div>
 
+      {showInputModal && activeSessionId && (
+        <InteractiveInputModal
+          outputText={trace?.waitingPrompt ?? trace?.stdout ?? ''}
+          sending={sendingInput}
+          onSubmitInput={handleSendInteractiveInput}
+          onMinimize={() => {
+            setShowInputModal(false);
+            setBottomTab('console');
+            setBottomOpen(true);
+          }}
+          onStopSession={handleStopInteractiveSession}
+        />
+      )}
       {showFunctionPicker && (
         <FunctionPickerModal
           functions={detectedFunctions}

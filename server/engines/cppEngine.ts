@@ -14,6 +14,13 @@ import type {
 import { instrumentCpp } from './cppInstrumenter.js';
 import { enrichTraceSteps } from './traceAnalyzer.js';
 import { buildFunctionFocusHarness } from './functionHarness.js';
+import {
+  getCachedBinary,
+  getCachedTrace,
+  hashKey,
+  setCachedBinary,
+  setCachedTrace,
+} from './executionCache.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const RUNTIME_DIR = path.resolve(process.cwd(), 'server/runtime');
@@ -244,93 +251,43 @@ function deduplicateDiagnostics(diags: CompilerDiagnostic[]): CompilerDiagnostic
   return out;
 }
 
-export async function executeCpp(req: ExecuteRequest): Promise<TraceResponse> {
-  const tc = await detectToolchain();
-  const maxSteps = Math.min(Math.max(req.maxSteps ?? 1500, 50), 8000);
-  const timeoutMs = Math.min(Math.max(req.timeoutMs ?? 5000, 500), 15000);
-  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codetrace-run-'));
+export type CompileBinaryResult =
+  | {
+      ok: true;
+      exePath: string;
+      compilerLabel: string;
+      compileTimeMs: number;
+      instrumentMs: number;
+      platformWarnings: string[];
+      binaryCacheHit: boolean;
+    }
+  | {
+      ok: false;
+      errorResponse: TraceResponse;
+    };
 
-  let effectiveCode = req.code;
-  if (req.functionFocus) {
-    const harness = buildFunctionFocusHarness(req.code, req.functionFocus);
-    if (harness.error) {
-      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
-      return {
+export async function compileCppToBinary(req: ExecuteRequest): Promise<CompileBinaryResult> {
+  let tc: CompilerToolchain;
+  try {
+    tc = await detectToolchain();
+  } catch (err) {
+    return {
+      ok: false,
+      errorResponse: {
         ok: false,
         language: 'cpp',
-        compiler: tc.label,
+        status: 'failed',
+        errorCategory: 'missing_compiler',
         compileTimeMs: 0,
         executionTimeMs: 0,
-        diagnostics: [{ line: 1, column: 1, severity: 'error', message: harness.error }],
-        memoryLeaks: [],
-        danglingWarnings: [],
-        stdout: '',
-        steps: [],
-        truncated: false,
-        detectedStructures: [],
-        limitations: [harness.error],
-      };
-    }
-    effectiveCode = harness.code;
-  }
-
-  const compileStart = Date.now();
-  try {
-    // 1. Instrument user C++ code (or temporary function focus harness)
-    const instrumented = instrumentCpp(effectiveCode);
-    const srcFile = path.join(tempDir, 'instrumented.cpp');
-    const exeFile = path.join(tempDir, process.platform === 'win32' ? 'program.exe' : 'program');
-    const traceFile = path.join(tempDir, 'trace.ndjson');
-
-    await fs.writeFile(srcFile, instrumented.code, 'utf8');
-
-    // 2. Compile instrumented binary
-    let compileRes: { stdout: string; stderr: string; code: number };
-    if (tc.kind === 'msvc') {
-      compileRes = await execAsync(
-        tc.command,
-        [
-          '/nologo',
-          '/std:c++20',
-          '/EHsc',
-          '/O1',
-          '/W0',
-          `/I${RUNTIME_DIR}`,
-          `/Fe:${exeFile}`,
-          srcFile,
-        ],
-        { env: tc.env, cwd: tempDir, timeout: 25000 }
-      );
-    } else {
-      compileRes = await execAsync(
-        tc.command,
-        ['-std=c++20', '-O1', `-I${RUNTIME_DIR}`, '-o', exeFile, srcFile],
-        { env: tc.env, cwd: tempDir, timeout: 25000 }
-      );
-    }
-
-    const compileTimeMs = Date.now() - compileStart;
-
-    if (compileRes.code !== 0) {
-      // Run syntax check on the clean original code to get exact user line numbers
-      let diagnostics = deduplicateDiagnostics(await compileRawCheck(tc, tempDir, req.code));
-      if (diagnostics.length === 0) {
-        diagnostics = [
+        diagnostics: [
           {
             line: 1,
             column: 1,
             severity: 'error',
-            message: (compileRes.stdout + '\n' + compileRes.stderr).trim().slice(0, 800) || 'Compilation failed.',
+            message: err instanceof Error ? err.message : 'No C++ compiler found.',
           },
-        ];
-      }
-      return {
-        ok: false,
-        language: 'cpp',
-        compiler: tc.label,
-        compileTimeMs,
-        executionTimeMs: 0,
-        diagnostics,
+        ],
         memoryLeaks: [],
         danglingWarnings: [],
         stdout: '',
@@ -338,8 +295,181 @@ export async function executeCpp(req: ExecuteRequest): Promise<TraceResponse> {
         truncated: false,
         detectedStructures: [],
         limitations: [],
+      },
+    };
+  }
+
+  let effectiveCode = req.code;
+  if (req.functionFocus) {
+    const harness = buildFunctionFocusHarness(req.code, req.functionFocus);
+    if (harness.error) {
+      return {
+        ok: false,
+        errorResponse: {
+          ok: false,
+          language: 'cpp',
+          compiler: tc.label,
+          status: 'failed',
+          errorCategory: 'unsupported',
+          compileTimeMs: 0,
+          executionTimeMs: 0,
+          diagnostics: [{ line: 1, column: 1, severity: 'error', message: harness.error }],
+          memoryLeaks: [],
+          danglingWarnings: [],
+          stdout: '',
+          steps: [],
+          truncated: false,
+          detectedStructures: [],
+          limitations: [harness.error],
+        },
       };
     }
+    effectiveCode = harness.code;
+  }
+
+  const instStart = Date.now();
+  const instrumented = instrumentCpp(effectiveCode);
+  const instrumentMs = Date.now() - instStart;
+
+  const codeHash = hashKey([tc.kind, instrumented.code]);
+  const cachedBin = await getCachedBinary(codeHash);
+  if (cachedBin) {
+    return {
+      ok: true,
+      exePath: cachedBin.exePath,
+      compilerLabel: cachedBin.compilerLabel,
+      compileTimeMs: 0,
+      instrumentMs,
+      platformWarnings: instrumented.platformWarnings,
+      binaryCacheHit: true,
+    };
+  }
+
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codetrace-bin-'));
+  const srcFile = path.join(tempDir, 'instrumented.cpp');
+  const exeFile = path.join(tempDir, process.platform === 'win32' ? 'program.exe' : 'program');
+  await fs.writeFile(srcFile, instrumented.code, 'utf8');
+
+  const compileStart = Date.now();
+  let compileRes: { stdout: string; stderr: string; code: number };
+  if (tc.kind === 'msvc') {
+    compileRes = await execAsync(
+      tc.command,
+      [
+        '/nologo',
+        '/std:c++20',
+        '/EHsc',
+        '/Od',
+        '/W0',
+        `/I${RUNTIME_DIR}`,
+        `/Fe:${exeFile}`,
+        srcFile,
+      ],
+      { env: tc.env, cwd: tempDir, timeout: 25000 }
+    );
+  } else {
+    compileRes = await execAsync(
+      tc.command,
+      ['-std=c++20', '-O0', `-I${RUNTIME_DIR}`, '-o', exeFile, srcFile],
+      { env: tc.env, cwd: tempDir, timeout: 25000 }
+    );
+  }
+  const compileTimeMs = Date.now() - compileStart;
+
+  if (compileRes.code !== 0) {
+    const rawUserDiags = deduplicateDiagnostics(await compileRawCheck(tc, tempDir, req.code));
+    await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+
+    if (rawUserDiags.length === 0) {
+      // Original user C++ code compiled cleanly -> internal CodeTrace instrumentation issue!
+      return {
+        ok: false,
+        errorResponse: {
+          ok: false,
+          language: 'cpp',
+          compiler: tc.label,
+          status: 'failed',
+          errorCategory: 'instrumentation',
+          platformWarnings: instrumented.platformWarnings,
+          compileTimeMs,
+          executionTimeMs: 0,
+          diagnostics: [
+            {
+              line: 0,
+              column: 1,
+              severity: 'warning',
+              message:
+                'Internal CodeTrace instrumentation issue: your original C++ code compiled cleanly, but tracing hooks could not compile on this construct.',
+            },
+          ],
+          memoryLeaks: [],
+          danglingWarnings: [],
+          stdout: '',
+          steps: [],
+          truncated: false,
+          detectedStructures: [],
+          limitations: [(compileRes.stdout + '\n' + compileRes.stderr).trim().slice(0, 400)],
+        },
+      };
+    }
+
+    return {
+      ok: false,
+      errorResponse: {
+        ok: false,
+        language: 'cpp',
+        compiler: tc.label,
+        status: 'failed',
+        errorCategory: 'user_compile',
+        platformWarnings: instrumented.platformWarnings,
+        compileTimeMs,
+        executionTimeMs: 0,
+        diagnostics: rawUserDiags,
+        memoryLeaks: [],
+        danglingWarnings: [],
+        stdout: '',
+        steps: [],
+        truncated: false,
+        detectedStructures: [],
+        limitations: [],
+      },
+    };
+  }
+
+  setCachedBinary(codeHash, {
+    exePath: exeFile,
+    tempDir,
+    compilerLabel: tc.label,
+  });
+
+  return {
+    ok: true,
+    exePath: exeFile,
+    compilerLabel: tc.label,
+    compileTimeMs,
+    instrumentMs,
+    platformWarnings: instrumented.platformWarnings,
+    binaryCacheHit: false,
+  };
+}
+
+export async function executeCpp(req: ExecuteRequest): Promise<TraceResponse> {
+  const maxSteps = Math.min(Math.max(req.maxSteps ?? 1500, 50), 8000);
+  const timeoutMs = Math.min(Math.max(req.timeoutMs ?? 5000, 500), 15000);
+
+  const traceCacheKey = hashKey(['cpp', req.code, req.stdin || '', maxSteps, req.functionFocus || null]);
+  const cachedTrace = getCachedTrace(traceCacheKey);
+  if (cachedTrace) return cachedTrace;
+
+  const compiled = await compileCppToBinary(req);
+  if (!compiled.ok) return compiled.errorResponse;
+
+  const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codetrace-run-'));
+  const traceFile = path.join(tempDir, 'trace.ndjson');
+  const exeFile = compiled.exePath;
+  const compileTimeMs = compiled.compileTimeMs;
+
+  try {
 
     // 3. Execute compiled binary with timeout & stdin
     const execStart = Date.now();
@@ -461,6 +591,7 @@ export async function executeCpp(req: ExecuteRequest): Promise<TraceResponse> {
       };
     }
 
+    const traceProcStart = Date.now();
     const sourceLines = req.code.replace(/\r\n/g, '\n').split('\n');
     const filteredSteps =
       req.functionFocus && rawSteps.some((s) => s.line <= sourceLines.length)
@@ -469,11 +600,21 @@ export async function executeCpp(req: ExecuteRequest): Promise<TraceResponse> {
             .map((s, idx) => ({ ...s, index: idx }))
         : rawSteps;
     const enriched = enrichTraceSteps(filteredSteps, sourceLines);
+    const traceProcessMs = Date.now() - traceProcStart;
 
-    return {
+    const response: TraceResponse = {
       ok: true,
       language: 'cpp',
-      compiler: tc.label,
+      compiler: compiled.compilerLabel,
+      status: runtimeError ? 'failed' : 'completed',
+      platformWarnings: compiled.platformWarnings,
+      timings: {
+        instrumentMs: compiled.instrumentMs,
+        compileMs: compileTimeMs,
+        executeMs: executionTimeMs,
+        traceProcessMs,
+        cacheHit: compiled.binaryCacheHit ? 'binary' : 'none',
+      },
       compileTimeMs,
       executionTimeMs,
       diagnostics: [],
@@ -486,6 +627,8 @@ export async function executeCpp(req: ExecuteRequest): Promise<TraceResponse> {
       detectedStructures: enriched.detectedStructures,
       limitations: [],
     };
+    setCachedTrace(traceCacheKey, response);
+    return response;
   } finally {
     await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
   }

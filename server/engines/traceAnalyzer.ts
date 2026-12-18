@@ -57,9 +57,28 @@ export function enrichTraceSteps(
 } {
   const danglingWarnings: Array<{ step: number; line: number; variable: string; address: string }> = [];
   const seenDangling = new Set<string>();
+  const heapOriginLabels = new Map<string, string>();
+
+  // Pre-extract symbolic constructor argument labels from source lines (e.g. `new Node(val)` -> `"val"`)
+  const lineOriginMap = new Map<number, string>();
+  sourceLines.forEach((raw, idx) => {
+    const m = raw.match(/\bnew\s+[A-Za-z_][A-Za-z0-9_]*\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*(?:,|\))/);
+    if (m && !/^(true|false|nullptr|NULL)$/.test(m[1])) {
+      lineOriginMap.set(idx + 1, m[1]);
+    }
+  });
 
   for (let i = 0; i < steps.length; i++) {
     const step = steps[i];
+    // Attach symbolic origin label to heap blocks allocated with a variable argument
+    for (const h of step.heap) {
+      if (!heapOriginLabels.has(h.address)) {
+        const lbl = lineOriginMap.get(h.allocatedAtLine);
+        if (lbl) heapOriginLabels.set(h.address, lbl);
+      }
+      const origin = heapOriginLabels.get(h.address);
+      if (origin) h.originLabel = origin;
+    }
     const prev = i > 0 ? steps[i - 1] : null;
     const prevVars = prev ? getActiveVarsMap(prev) : new Map<string, VariableSnapshot>();
     const currVars = getActiveVarsMap(step);

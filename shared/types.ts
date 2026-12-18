@@ -2,6 +2,36 @@ export type SupportedLanguage = 'cpp' | 'python' | 'javascript';
 
 export type AssistantMode = 'practice' | 'assisted' | 'learning';
 
+export type ExecutionStatus =
+  | 'idle'
+  | 'analyzing'
+  | 'compiling'
+  | 'running'
+  | 'waiting_input'
+  | 'paused'
+  | 'completed'
+  | 'failed';
+
+export type ErrorCategory =
+  | 'user_compile'
+  | 'instrumentation'
+  | 'backend'
+  | 'missing_compiler'
+  | 'platform_runtime'
+  | 'unsupported';
+
+export type LabelDisplayMode = 'combined' | 'value' | 'variable';
+
+export type RepeatMode = 'persistent' | 'independent';
+
+export interface PipelineTimings {
+  instrumentMs: number;
+  compileMs: number;
+  executeMs: number;
+  traceProcessMs: number;
+  cacheHit?: 'trace' | 'binary' | 'none';
+}
+
 export type VisualizationKind =
   | 'auto'
   | 'objects'
@@ -87,6 +117,7 @@ export interface HeapBlockSnapshot {
   freed: boolean;
   allocatedAtLine: number;
   freedAtLine?: number;
+  originLabel?: string;
   value?: TracedValue;
 }
 
@@ -156,6 +187,12 @@ export interface TraceResponse {
   ok: boolean;
   language: SupportedLanguage;
   compiler?: string;
+  status?: ExecutionStatus;
+  sessionId?: string;
+  waitingPrompt?: string;
+  errorCategory?: ErrorCategory;
+  platformWarnings?: string[];
+  timings?: PipelineTimings;
   compileTimeMs: number;
   executionTimeMs: number;
   diagnostics: CompilerDiagnostic[];
@@ -208,6 +245,9 @@ export interface FunctionFocusConfig {
   signature: string;
   preset: InputPreset;
   args: GeneratedArgInput[];
+  repeatCount?: number;
+  repeatMode?: RepeatMode;
+  perCallArgs?: GeneratedArgInput[][];
   instanceArgs?: GeneratedArgInput[];
 }
 
