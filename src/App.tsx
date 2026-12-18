@@ -238,15 +238,8 @@ export const App: React.FC = () => {
           setExecStatus('waiting_input');
           setInputHistory([]);
           if (data.steps.length > 0) setLastValidTrace(data);
-          // LIVE mode: never auto-open input popup; keep input in bottom terminal
-          // PLAY mode: open popup only if waiting before any step or at playback frontier
-          if (vizMode === 'play') {
-            setShowInputModal(true);
-          } else {
-            setShowInputModal(false);
-            setBottomTab('console');
-            setBottomOpen(true);
-          }
+          // Auto-appear movable input popup whenever execution requires user input
+          setShowInputModal(true);
         } else {
           setActiveSessionId(null);
           setShowInputModal(false);
@@ -313,7 +306,7 @@ export const App: React.FC = () => {
       if (data.status === 'waiting_input' && data.sessionId) {
         setActiveSessionId(data.sessionId);
         setExecStatus('waiting_input');
-        setShowInputModal(vizMode === 'play');
+        setShowInputModal(true);
       } else {
         setActiveSessionId(null);
         setShowInputModal(false);
@@ -1204,7 +1197,7 @@ export const App: React.FC = () => {
         )}
       </div>
 
-      {vizMode === 'play' && showInputModal && activeSessionId && (
+      {showInputModal && activeSessionId && (
         <InteractiveInputModal
           outputText={trace?.waitingPrompt ?? trace?.stdout ?? ''}
           sending={sendingInput}
