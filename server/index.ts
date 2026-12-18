@@ -6,13 +6,15 @@ import type { AIAssistRequest, ExecuteRequest } from '../shared/types.js';
 import { checkCppSyntax, executeCpp, getCppToolchainStatus } from './engines/cppEngine.js';
 import { executePython } from './engines/pythonEngine.js';
 import { runAIAssistant } from './services/aiAssistant.js';
+import { executionGuard } from './middleware/rateLimit.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = Number(process.env.PORT || 3001);
+const HOST = process.env.HOST || '0.0.0.0';
 
 app.use(cors());
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '256kb' }));
 
 app.get('/api/health', async (_req, res) => {
   const cpp = await getCppToolchainStatus();
@@ -26,7 +28,7 @@ app.get('/api/health', async (_req, res) => {
   });
 });
 
-app.post('/api/check', async (req, res) => {
+app.post('/api/check', executionGuard, async (req, res) => {
   try {
     const { code, language } = req.body as { code?: string; language?: string };
     if (!code || language !== 'cpp') {
@@ -49,7 +51,7 @@ app.post('/api/check', async (req, res) => {
   }
 });
 
-app.post('/api/execute', async (req, res) => {
+app.post('/api/execute', executionGuard, async (req, res) => {
   try {
     const body = req.body as ExecuteRequest;
     if (!body || typeof body.code !== 'string') {
@@ -140,6 +142,6 @@ app.get('/{*splat}', (_req, res, next) => {
   });
 });
 
-app.listen(PORT, '127.0.0.1', () => {
-  console.log(`[CodeTrace] Backend server listening on http://127.0.0.1:${PORT}`);
+app.listen(PORT, HOST, () => {
+  console.log(`[CodeTrace] Backend server listening on http://${HOST}:${PORT}`);
 });

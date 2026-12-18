@@ -3,18 +3,24 @@ import express from 'express';
 import type { AIAssistRequest, ExecuteRequest } from '../shared/types.js';
 import { checkCppSyntax, executeCpp, getCppToolchainStatus } from '../server/engines/cppEngine.js';
 import { executePython } from '../server/engines/pythonEngine.js';
+import { executeCppInVercelSandbox, isVercelSandboxAvailable } from '../server/engines/vercelSandboxEngine.js';
 import { runAIAssistant } from '../server/services/aiAssistant.js';
+import { executionGuard } from '../server/middleware/rateLimit.js';
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '256kb' }));
 
 const REMOTE_RUNNER = (process.env.CODETRACE_RUNNER_URL || '').replace(/\/$/, '');
+const RUNNER_SECRET = process.env.CODETRACE_RUNNER_SECRET || '';
 
-async function proxyToRunner(path: string, body?: unknown) {
-  const res = await fetch(`${REMOTE_RUNNER}${path}`, {
+async function proxyToRunner(endpointPath: string, body?: unknown) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (RUNNER_SECRET) headers['x-codetrace-secret'] = RUNNER_SECRET;
+
+  const res = await fetch(`${REMOTE_RUNNER}${endpointPath}`, {
     method: body ? 'POST' : 'GET',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: body ? JSON.stringify(body) : undefined,
   });
   return res.json();
@@ -24,25 +30,39 @@ app.get('/api/health', async (_req, res) => {
   if (REMOTE_RUNNER) {
     try {
       const data = await proxyToRunner('/api/health');
-      res.json({ ...data, proxied: true });
+      res.json({ ...data, proxied: true, executionBackend: 'remote-docker-runner' });
       return;
     } catch {
-      // fall through to local check
+      // fall through
     }
+  }
+  if (isVercelSandboxAvailable()) {
+    res.json({
+      ok: true,
+      platform: 'vercel',
+      executionBackend: 'vercel-sandbox',
+      engines: {
+        cpp: { available: true, label: 'Vercel Sandbox (g++ C++20 microVM)' },
+        python: { available: false, label: 'Requires container runner on Vercel' },
+        javascript: { available: false, label: 'Planned adapter' },
+      },
+    });
+    return;
   }
   const cpp = await getCppToolchainStatus();
   res.json({
     ok: true,
-    platform: 'vercel',
+    platform: 'local',
+    executionBackend: 'local',
     engines: {
       cpp,
-      python: { available: false, label: 'Requires container runner on Vercel' },
+      python: { available: true, label: 'Python 3 (sys.settrace)' },
       javascript: { available: false, label: 'Planned adapter' },
     },
   });
 });
 
-app.post('/api/check', async (req, res) => {
+app.post('/api/check', executionGuard, async (req, res) => {
   if (REMOTE_RUNNER) {
     try {
       res.json(await proxyToRunner('/api/check', req.body));
@@ -61,29 +81,27 @@ app.post('/api/check', async (req, res) => {
       return;
     }
     res.json({ diagnostics: await checkCppSyntax(code) });
-  } catch (err) {
-    res.json({
-      diagnostics: [
-        {
-          line: 1,
-          column: 1,
-          severity: 'error',
-          message: err instanceof Error ? err.message : 'Compiler unavailable in serverless runtime',
-        },
-      ],
-    });
+  } catch {
+    res.json({ diagnostics: [] });
   }
 });
 
-app.post('/api/execute', async (req, res) => {
+app.post('/api/execute', executionGuard, async (req, res) => {
+  const body = req.body as ExecuteRequest;
+  if (!body || typeof body.code !== 'string') {
+    res.status(400).json({ ok: false, diagnostics: [{ line: 1, column: 1, severity: 'error', message: 'Missing code payload' }] });
+    return;
+  }
+
+  // 1. Remote Docker runner if explicitly configured via CODETRACE_RUNNER_URL
   if (REMOTE_RUNNER) {
     try {
-      res.json(await proxyToRunner('/api/execute', req.body));
+      res.json(await proxyToRunner('/api/execute', body));
       return;
     } catch (err) {
       res.status(502).json({
         ok: false,
-        language: 'cpp',
+        language: body.language || 'cpp',
         compileTimeMs: 0,
         executionTimeMs: 0,
         diagnostics: [
@@ -106,8 +124,42 @@ app.post('/api/execute', async (req, res) => {
     }
   }
 
+  // 2. Vercel Sandbox (isolated Firecracker Linux microVM with real g++ C++20)
+  if (body.language === 'cpp' && isVercelSandboxAvailable()) {
+    try {
+      res.json(await executeCppInVercelSandbox(body));
+      return;
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        language: 'cpp',
+        compiler: 'Vercel Sandbox (g++ C++20)',
+        compileTimeMs: 0,
+        executionTimeMs: 0,
+        diagnostics: [
+          {
+            line: 1,
+            column: 1,
+            severity: 'error',
+            message:
+              `Vercel Sandbox execution failed: ${err instanceof Error ? err.message : String(err)}. ` +
+              'Ensure Vercel Sandbox is enabled on your Vercel project or configure CODETRACE_RUNNER_URL.',
+          },
+        ],
+        memoryLeaks: [],
+        danglingWarnings: [],
+        stdout: '',
+        steps: [],
+        truncated: false,
+        detectedStructures: [],
+        limitations: [],
+      });
+      return;
+    }
+  }
+
+  // 3. Local native compiler fallback (local dev / container host)
   try {
-    const body = req.body as ExecuteRequest;
     if (body.language === 'cpp') {
       res.json(await executeCpp(body));
       return;
@@ -120,7 +172,7 @@ app.post('/api/execute', async (req, res) => {
   } catch (err) {
     res.status(500).json({
       ok: false,
-      language: 'cpp',
+      language: body.language || 'cpp',
       compileTimeMs: 0,
       executionTimeMs: 0,
       diagnostics: [
@@ -128,9 +180,7 @@ app.post('/api/execute', async (req, res) => {
           line: 1,
           column: 1,
           severity: 'error',
-          message:
-            (err instanceof Error ? err.message : 'No C++ compiler in Vercel serverless runtime.') +
-            ' Set CODETRACE_RUNNER_URL in Vercel env vars to a Docker runner (see README.md).',
+          message: err instanceof Error ? err.message : 'Execution failed',
         },
       ],
       memoryLeaks: [],
@@ -139,7 +189,7 @@ app.post('/api/execute', async (req, res) => {
       steps: [],
       truncated: false,
       detectedStructures: [],
-      limitations: ['Vercel serverless runtime does not include g++ natively; attach CODETRACE_RUNNER_URL for cloud C++ execution.'],
+      limitations: [],
     });
   }
 });

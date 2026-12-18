@@ -349,14 +349,21 @@ export async function executeCpp(req: ExecuteRequest): Promise<TraceResponse> {
       timedOut: boolean;
       exitCode: number | null;
     }>((resolve) => {
+      // Strip server secrets from user binary environment (isolation)
+      const isolatedEnv: NodeJS.ProcessEnv = {
+        CODETRACE_TRACE_FILE: traceFile,
+        CODETRACE_MAX_STEPS: String(maxSteps),
+      };
+      if (process.platform === 'win32') {
+        isolatedEnv.SYSTEMROOT = process.env.SYSTEMROOT;
+        isolatedEnv.TEMP = tempDir;
+        isolatedEnv.TMP = tempDir;
+      }
+
       const child = spawn(exeFile, [], {
         cwd: tempDir,
         windowsHide: true,
-        env: {
-          ...process.env,
-          CODETRACE_TRACE_FILE: traceFile,
-          CODETRACE_MAX_STEPS: String(maxSteps),
-        },
+        env: isolatedEnv,
       });
 
       let stdout = '';

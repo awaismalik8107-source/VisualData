@@ -21,12 +21,16 @@ npm start
 
 ## Deploying on Vercel
 
-This repository includes `vercel.json` and `api/index.ts` for one-click Vercel deployment:
+This repository is preconfigured with `vercel.json`, `api/index.ts`, and `@vercel/sandbox`:
 
-1. Import this repository in [Vercel](https://vercel.com/new).
-2. Framework Preset: **Vite** (auto-detected via `vercel.json`).
-3. Build Command: `npm run build` · Output Directory: `dist`.
-4. **C++ Execution on Vercel**:
-   - Vercel serverless functions do not bundle a native `g++`/`cl.exe` compiler by default.
-   - To enable live C++ compilation on your Vercel site, deploy the included `Dockerfile` on any container host (Render, Railway, Fly.io, or a VPS) and set `CODETRACE_RUNNER_URL` (in Vercel Project Environment Variables) to that server's URL (e.g. `https://your-runner.onrender.com`). Vercel's `/api/*` serverless routes will automatically proxy execution requests to it.
-   - The UI, CodeMirror editor, AI Assistant, and local mode work immediately on Vercel even before attaching a C++ runner.
+### Option 1 — Vercel Sandbox (Default on Vercel, Zero External Servers)
+- Automatically activates on Vercel using Vercel OIDC authentication.
+- Creates a reusable base image (`codetrace-cpp20-base`) with `g++` (C++20) and forks a fresh, isolated Firecracker Linux microVM per execution job with `networkPolicy: "deny-all"`, zero server secrets, and `ulimit` memory/process/file caps.
+- `vercel.json` bundles `server/runtime/**` (`codetrace_runtime.hpp`) and sets `maxDuration: 60` for `api/index.ts`.
+
+### Option 2 — Dedicated Docker Runner (`CODETRACE_RUNNER_URL`)
+If you prefer a persistent container runner (e.g. Render via `render.yaml`, Railway, Fly.io, or a VPS):
+1. Deploy the included `Dockerfile` (binds `0.0.0.0:3001`, runs as non-root user `codetrace`, includes per-IP rate limiting and secret isolation).
+2. In Vercel Project Environment Variables, set:
+   - `CODETRACE_RUNNER_URL=https://your-runner-host`
+   - Optional: `CODETRACE_RUNNER_SECRET=<shared-secret>` (set the same value on both Vercel and the container host).

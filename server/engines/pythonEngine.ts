@@ -215,15 +215,22 @@ export async function executePython(req: ExecuteRequest): Promise<TraceResponse>
     await fs.writeFile(runnerFile, PYTHON_TRACER_HARNESS, 'utf8');
 
     const runResult = await new Promise<{ stdout: string; stderr: string; timedOut: boolean }>((resolve) => {
+      const isolatedEnv: NodeJS.ProcessEnv = {
+        PATH: process.env.PATH,
+        CODETRACE_TRACE_FILE: traceFile,
+        CODETRACE_USER_FILE: userFile,
+        CODETRACE_MAX_STEPS: String(maxSteps),
+      };
+      if (process.platform === 'win32') {
+        isolatedEnv.SYSTEMROOT = process.env.SYSTEMROOT;
+        isolatedEnv.TEMP = tempDir;
+        isolatedEnv.TMP = tempDir;
+      }
+
       const child = spawn('python', [runnerFile], {
         cwd: tempDir,
         windowsHide: true,
-        env: {
-          ...process.env,
-          CODETRACE_TRACE_FILE: traceFile,
-          CODETRACE_USER_FILE: userFile,
-          CODETRACE_MAX_STEPS: String(maxSteps),
-        },
+        env: isolatedEnv,
       });
 
       let stdout = '';

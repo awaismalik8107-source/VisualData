@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: codetrace-cpp-runner
+    runtime: docker
+    plan: free
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: 3001
+      - key: CODETRACE_RATE_LIMIT
+        value: 35
+      - key: CODETRACE_MAX_CONCURRENT
+        value: 6
+    healthCheckPath: /api/health
