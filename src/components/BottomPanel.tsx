@@ -22,6 +22,8 @@ interface Props {
   sendingInput?: boolean;
   inputHistory?: string[];
   onSendTerminalInput?: (val: string) => void;
+  onDeletePreviousInput?: () => void;
+  onClearInputs?: () => void;
   onStopSession?: () => void;
   watchlist: string[];
   onAddWatch: (name: string) => void;
@@ -68,6 +70,8 @@ export const BottomPanel: React.FC<Props> = ({
   sendingInput = false,
   inputHistory = [],
   onSendTerminalInput,
+  onDeletePreviousInput,
+  onClearInputs,
   onStopSession,
   watchlist,
   onAddWatch,
@@ -157,8 +161,43 @@ export const BottomPanel: React.FC<Props> = ({
                       : trace?.stdout || '(output will appear here)'}
                 </pre>
                 {inputHistory.length > 0 && (
-                  <div style={{ padding: '0 14px 8px', fontSize: 11, color: 'var(--text-muted)' }} className="mono">
-                    Entered inputs: {inputHistory.map((h) => `"${h}"`).join(', ')}
+                  <div
+                    style={{
+                      padding: '4px 14px 8px',
+                      fontSize: 11,
+                      color: 'var(--text-muted)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <span className="mono">Entered inputs: {inputHistory.map((h) => `"${h}"`).join(', ')}</span>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      {onDeletePreviousInput && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          style={{ height: 22, fontSize: 11, padding: '0 6px' }}
+                          disabled={sendingInput}
+                          onClick={onDeletePreviousInput}
+                        >
+                          Delete Previous
+                        </button>
+                      )}
+                      {onClearInputs && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost"
+                          style={{ height: 22, fontSize: 11, padding: '0 6px' }}
+                          disabled={sendingInput}
+                          onClick={onClearInputs}
+                        >
+                          Clear Inputs
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>

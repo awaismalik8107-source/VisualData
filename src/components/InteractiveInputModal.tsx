@@ -1,10 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Terminal, CornerDownLeft, Square, Minimize2, GripHorizontal } from 'lucide-react';
+import { Terminal, CornerDownLeft, Square, Minimize2, GripHorizontal, Undo2, Trash2 } from 'lucide-react';
 
 interface Props {
   outputText: string;
   sending: boolean;
+  inputHistory: string[];
   onSubmitInput: (value: string) => void;
+  onDeletePreviousInput: () => void;
+  onClearInputs: () => void;
   onMinimize: () => void;
   onStopSession: () => void;
 }
@@ -17,7 +20,10 @@ interface Props {
 export const InteractiveInputModal: React.FC<Props> = ({
   outputText,
   sending,
+  inputHistory,
   onSubmitInput,
+  onDeletePreviousInput,
+  onClearInputs,
   onMinimize,
   onStopSession,
 }) => {
@@ -124,6 +130,51 @@ export const InteractiveInputModal: React.FC<Props> = ({
         >
           {outputText || '(Program is waiting for input on stdin)'}
         </pre>
+
+        {inputHistory.length > 0 && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              flexWrap: 'wrap',
+              padding: '6px 8px',
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border)',
+              borderRadius: 6,
+              fontSize: 11.5,
+            }}
+          >
+            <span className="mono" style={{ color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+              Inputs ({inputHistory.length}): {inputHistory.join(', ')}
+            </span>
+            <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ height: 24, fontSize: 11.5, padding: '0 6px' }}
+                disabled={sending}
+                onClick={onDeletePreviousInput}
+                title="Delete the last entered input and step back"
+              >
+                <Undo2 size={12} strokeWidth={1.75} />
+                Delete Previous
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                style={{ height: 24, fontSize: 11.5, padding: '0 6px' }}
+                disabled={sending}
+                onClick={onClearInputs}
+                title="Clear all entered inputs and restart from first prompt"
+              >
+                <Trash2 size={12} strokeWidth={1.75} />
+                Clear Inputs
+              </button>
+            </div>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} style={{ display: 'flex', gap: 8 }}>
           <input

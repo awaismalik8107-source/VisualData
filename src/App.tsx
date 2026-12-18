@@ -326,6 +326,60 @@ export const App: React.FC = () => {
     }
   };
 
+  const replayInteractiveInputs = async (nextInputs: string[]) => {
+    setSendingInput(true);
+    setExecStatus('running');
+    setInputHistory(nextInputs);
+
+    if (activeSessionId && activeSessionId !== 'vercel-stateless') {
+      fetch('/api/session/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: activeSessionId }),
+      }).catch(() => {});
+    }
+
+    try {
+      const combinedStdin = nextInputs.length > 0 ? nextInputs.join('\n') + '\n' : '';
+      const res = await fetch('/api/session/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          code,
+          language,
+          stdin: combinedStdin,
+          maxSteps,
+          timeoutMs,
+          functionFocus: null,
+        }),
+      });
+      const data = (await res.json()) as TraceResponse;
+      setTrace(data);
+      if (data.steps.length > 0) setLastValidTrace(data);
+      if (data.status === 'waiting_input' && data.sessionId) {
+        setActiveSessionId(data.sessionId);
+        setExecStatus('waiting_input');
+        setShowInputModal(true);
+      } else {
+        setActiveSessionId(null);
+        setShowInputModal(false);
+        setExecStatus(data.ok ? 'completed' : 'failed');
+      }
+    } finally {
+      setSendingInput(false);
+    }
+  };
+
+  const handleDeletePreviousInput = () => {
+    if (inputHistory.length === 0) return;
+    replayInteractiveInputs(inputHistory.slice(0, -1));
+  };
+
+  const handleClearInputs = () => {
+    setStdin('');
+    replayInteractiveInputs([]);
+  };
+
   const handleStopInteractiveSession = () => {
     if (activeSessionId) {
       fetch('/api/session/stop', {
@@ -1112,6 +1166,8 @@ export const App: React.FC = () => {
                     sendingInput={sendingInput}
                     inputHistory={inputHistory}
                     onSendTerminalInput={handleSendInteractiveInput}
+                    onDeletePreviousInput={handleDeletePreviousInput}
+                    onClearInputs={handleClearInputs}
                     onStopSession={handleStopInteractiveSession}
                     watchlist={watchlist}
                     onAddWatch={(name) => setWatchlist((w) => (w.includes(name) ? w : [...w, name]))}
@@ -1210,7 +1266,10 @@ export const App: React.FC = () => {
         <InteractiveInputModal
           outputText={trace?.waitingPrompt ?? trace?.stdout ?? ''}
           sending={sendingInput}
+          inputHistory={inputHistory}
           onSubmitInput={handleSendInteractiveInput}
+          onDeletePreviousInput={handleDeletePreviousInput}
+          onClearInputs={handleClearInputs}
           onMinimize={() => {
             setShowInputModal(false);
             setBottomTab('console');
