@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { SlidersHorizontal, CornerUpLeft, Repeat } from 'lucide-react';
 import type {
   DetectedStructure,
@@ -71,6 +71,9 @@ export const VisualizationPanel: React.FC<Props> = ({
   cursorNote,
   onSelectView,
 }) => {
+  const [pinnedPositions, setPinnedPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const [positionsLocked, setPositionsLocked] = useState<boolean>(false);
+
   const hasHeapObjects = Boolean(step && step.heap.length > 0);
   const autoKind = detectedStructures[0]?.kind;
   const effectiveView: Exclude<VisualizationKind, 'auto'> =
@@ -313,10 +316,28 @@ export const VisualizationPanel: React.FC<Props> = ({
         </div>
       ) : (
         <>
-          {effectiveView === 'objects' && <ObjectPointerVisualizer step={step} prevStep={prevStep} labelMode={labelMode} />}
+          {effectiveView === 'objects' && (
+            <ObjectPointerVisualizer
+              step={step}
+              prevStep={prevStep}
+              labelMode={labelMode}
+              pinnedPositions={pinnedPositions}
+              onPinnedPositionsChange={setPinnedPositions}
+              positionsLocked={positionsLocked}
+              onPositionsLockedChange={setPositionsLocked}
+            />
+          )}
           {effectiveView === 'linked-list' && (
             <>
-              <ObjectPointerVisualizer step={step} prevStep={prevStep} labelMode={labelMode} />
+              <ObjectPointerVisualizer
+                step={step}
+                prevStep={prevStep}
+                labelMode={labelMode}
+                pinnedPositions={pinnedPositions}
+                onPinnedPositionsChange={setPinnedPositions}
+                positionsLocked={positionsLocked}
+                onPositionsLockedChange={setPositionsLocked}
+              />
               <LinkedListVisualizer step={step} />
             </>
           )}

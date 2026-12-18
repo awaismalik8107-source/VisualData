@@ -1,5 +1,5 @@
 import React, { useCallback, useRef, useState } from 'react';
-import { Hand, MousePointer2, RotateCcw } from 'lucide-react';
+import { Hand, MousePointer2, RotateCcw, Lock, Unlock } from 'lucide-react';
 
 export type CanvasTool = 'pan' | 'select';
 
@@ -8,6 +8,8 @@ interface Props {
   contentHeight?: number;
   tool?: CanvasTool;
   onToolChange?: (tool: CanvasTool) => void;
+  positionsLocked?: boolean;
+  onToggleLock?: () => void;
   onResetLayout?: () => void;
   hasCustomOffsets?: boolean;
   onMarqueeSelect?: (rect: { x: number; y: number; w: number; h: number }) => void;
@@ -23,6 +25,8 @@ export const InteractiveCanvas: React.FC<Props> = ({
   contentHeight = 360,
   tool = 'pan',
   onToolChange,
+  positionsLocked = false,
+  onToggleLock,
   onResetLayout,
   hasCustomOffsets = false,
   onMarqueeSelect,
@@ -192,6 +196,22 @@ export const InteractiveCanvas: React.FC<Props> = ({
         >
           Fit
         </button>
+
+        {onToggleLock && (
+          <button
+            className={`btn ${positionsLocked ? 'btn-primary' : 'btn-ghost'}`}
+            style={{ height: 26, padding: '0 8px', fontSize: 11.5 }}
+            onClick={onToggleLock}
+            title={
+              positionsLocked
+                ? 'Positions fixed: objects cannot move, only values & pointers update (click to unlock)'
+                : 'Fix all current object positions in place'
+            }
+          >
+            {positionsLocked ? <Lock size={12} strokeWidth={1.75} /> : <Unlock size={12} strokeWidth={1.75} />}
+            {positionsLocked ? 'Fixed' : 'Fix'}
+          </button>
+        )}
 
         {hasCustomOffsets && onResetLayout && (
           <button

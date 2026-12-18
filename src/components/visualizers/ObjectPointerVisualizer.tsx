@@ -6,6 +6,10 @@ interface Props {
   step: TraceStep;
   prevStep: TraceStep | null;
   labelMode?: LabelDisplayMode;
+  pinnedPositions: Record<string, { x: number; y: number }>;
+  onPinnedPositionsChange: React.Dispatch<React.SetStateAction<Record<string, { x: number; y: number }>>>;
+  positionsLocked: boolean;
+  onPositionsLockedChange: (locked: boolean) => void;
 }
 
 interface PointerRef {
@@ -56,10 +60,15 @@ function fmtDetailed(v: TracedValue): string {
  * - Technical metadata (hex addresses, allocation line, raw fields) appears cleanly on hover/click.
  * - Ordinary deleted nodes appear calmly as silver dashed outlines, never as red errors.
  */
-export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, labelMode = 'combined' }) => {
-  // Absolute pinned (x, y) positions keyed by stable object identity (`ClassName#allocIndex`).
-  // Once dragged, an object stays fixed at its exact coordinates across steps and re-runs until Reset.
-  const [pinnedPositions, setPinnedPositions] = useState<Record<string, { x: number; y: number }>>({});
+export const ObjectPointerVisualizer: React.FC<Props> = ({
+  step,
+  prevStep,
+  labelMode = 'combined',
+  pinnedPositions,
+  onPinnedPositionsChange,
+  positionsLocked,
+  onPositionsLockedChange,
+}) => {
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [canvasTool, setCanvasTool] = useState<CanvasTool>('pan');
   const [inspectedAddr, setInspectedAddr] = useState<string | null>(null);
@@ -269,8 +278,27 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, label
     }
   };
 
+  const handleToggleLock = () => {
+    if (!positionsLocked) {
+      // Snapshot ALL currently visible objects' exact (x, y) coordinates so nothing can move them!
+      const snapshot: Record<string, { x: number; y: number }> = { ...pinnedPositions };
+      for (const obj of ordered) {
+        const pos = posMap.get(obj.address);
+        if (pos) {
+          snapshot[obj.stableKey] = { x: Math.round(pos.x), y: Math.round(pos.y) };
+        }
+      }
+      onPinnedPositionsChange(snapshot);
+      onPositionsLockedChange(true);
+    } else {
+      onPositionsLockedChange(false);
+    }
+  };
+
   const startDrag = (e: React.MouseEvent, obj: DiagramObject, zoom: number) => {
     e.stopPropagation();
+    // When Fixed/Locked, objects cannot be moved — only inspected and updated by code execution!
+    if (positionsLocked) return;
     const key = obj.stableKey;
 
     let activeKeys: string[];
@@ -310,7 +338,7 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, label
       const dx = (ev.clientX - dragRef.current.startX) / dragRef.current.zoom;
       const dy = (ev.clientY - dragRef.current.startY) / dragRef.current.zoom;
       const { keys, origCoords: orig } = dragRef.current;
-      setPinnedPositions((prev) => {
+      onPinnedPositionsChange((prev) => {
         const next = { ...prev };
         for (const k of keys) {
           next[k] = { x: Math.round(orig[k].x + dx), y: Math.round(orig[k].y + dy) };
@@ -338,10 +366,13 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, label
         contentHeight={contentH}
         tool={canvasTool}
         onToolChange={setCanvasTool}
+        positionsLocked={positionsLocked}
+        onToggleLock={handleToggleLock}
         onMarqueeSelect={handleMarqueeSelect}
-        hasCustomOffsets={Object.keys(pinnedPositions).length > 0}
+        hasCustomOffsets={Object.keys(pinnedPositions).length > 0 || positionsLocked}
         onResetLayout={() => {
-          setPinnedPositions({});
+          onPositionsLockedChange(false);
+          onPinnedPositionsChange({});
           setSelectedKeys(new Set());
         }}
       >
@@ -455,7 +486,7 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, label
                   data-draggable="true"
                   className={obj.isNew ? 'ct-node-new' : undefined}
                   transform={`translate(${pos.x}, ${pos.y})`}
-                  style={{ cursor: 'move', opacity: obj.freed ? 0.45 : 1 }}
+                  style={{ cursor: positionsLocked ? 'pointer' : 'move', opacity: obj.freed ? 0.45 : 1 }}
                   onMouseDown={(e) => startDrag(e, obj, zoom)}
                   onMouseEnter={() => setInspectedAddr(obj.address)}
                   onClick={(e) => {
