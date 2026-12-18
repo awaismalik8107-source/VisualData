@@ -19,6 +19,7 @@ interface PointerRef {
 
 interface DiagramObject {
   address: string;
+  stableKey: string;
   className: string;
   freed: boolean;
   allocatedAtLine: number;
@@ -56,15 +57,17 @@ function fmtDetailed(v: TracedValue): string {
  * - Ordinary deleted nodes appear calmly as silver dashed outlines, never as red errors.
  */
 export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, labelMode = 'combined' }) => {
-  const [dragOffsets, setDragOffsets] = useState<Record<string, { dx: number; dy: number }>>({});
-  const [selectedAddrs, setSelectedAddrs] = useState<Set<string>>(new Set());
+  // Absolute pinned (x, y) positions keyed by stable object identity (`ClassName#allocIndex`).
+  // Once dragged, an object stays fixed at its exact coordinates across steps and re-runs until Reset.
+  const [pinnedPositions, setPinnedPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [canvasTool, setCanvasTool] = useState<CanvasTool>('pan');
   const [inspectedAddr, setInspectedAddr] = useState<string | null>(null);
   const dragRef = useRef<{
-    ids: string[];
+    keys: string[];
     startX: number;
     startY: number;
-    origOffsets: Record<string, { dx: number; dy: number }>;
+    origCoords: Record<string, { x: number; y: number }>;
     zoom: number;
   } | null>(null);
 
@@ -116,8 +119,13 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, label
     }
   }
 
-  // Build unique runtime objects (one per heap address, never duplicated)
+  // Build unique runtime objects with stable creation-order keys (preserved across steps & re-runs)
+  const classCounters = new Map<string, number>();
   const rawObjects: DiagramObject[] = (step.heap as HeapBlockSnapshot[]).map((h) => {
+    const seq = classCounters.get(h.type) || 0;
+    classCounters.set(h.type, seq + 1);
+    const stableKey = `${h.type}#${seq}`;
+
     const allFields: DiagramObject['allFields'] = [];
     if (h.value?.kind === 'struct' && h.value.fields) {
       for (const [k, fv] of Object.entries(h.value.fields)) {
@@ -150,6 +158,7 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, label
 
     return {
       address: h.address,
+      stableKey,
       className: h.type,
       freed: h.freed,
       allocatedAtLine: h.allocatedAtLine,
@@ -223,14 +232,14 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, label
 
   const posMap = new Map<string, { x: number; y: number; w: number; h: number }>();
   ordered.forEach((obj, idx) => {
-    const off = dragOffsets[obj.address] || { dx: 0, dy: 0 };
     const w = obj.isLinkedNode ? (obj.isDoubly ? 152 : nodeW) : 164;
     const h = obj.isLinkedNode
       ? nodeH + obj.extraFields.length * 22
       : 28 + Math.max(1, obj.allFields.length) * 24 + 6;
+    const pinned = pinnedPositions[obj.stableKey];
     posMap.set(obj.address, {
-      x: padX + idx * (w + gapX) + off.dx,
-      y: baseY + off.dy,
+      x: pinned ? pinned.x : padX + idx * (w + gapX),
+      y: pinned ? pinned.y : baseY,
       w,
       h,
     });
@@ -241,50 +250,58 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, label
 
   const handleMarqueeSelect = (rect: { x: number; y: number; w: number; h: number }) => {
     const next = new Set<string>();
-    for (const [addr, pos] of posMap.entries()) {
+    let firstAddr: string | null = null;
+    for (const obj of ordered) {
+      const pos = posMap.get(obj.address)!;
       const overlaps =
         pos.x < rect.x + rect.w &&
         pos.x + pos.w > rect.x &&
         pos.y < rect.y + rect.h &&
         pos.y + pos.h > rect.y;
-      if (overlaps) next.add(addr);
+      if (overlaps) {
+        next.add(obj.stableKey);
+        if (!firstAddr) firstAddr = obj.address;
+      }
     }
-    setSelectedAddrs(next);
-    if (next.size === 1) {
-      setInspectedAddr(Array.from(next)[0]);
+    setSelectedKeys(next);
+    if (next.size === 1 && firstAddr) {
+      setInspectedAddr(firstAddr);
     }
   };
 
-  const startDrag = (e: React.MouseEvent, addr: string, zoom: number) => {
+  const startDrag = (e: React.MouseEvent, obj: DiagramObject, zoom: number) => {
     e.stopPropagation();
+    const key = obj.stableKey;
 
-    // Shift/Ctrl click toggles multi-selection without clearing other selected items
-    let activeIds: string[];
+    let activeKeys: string[];
     if (e.shiftKey || e.ctrlKey || e.metaKey) {
-      const next = new Set(selectedAddrs);
-      if (next.has(addr)) next.delete(addr);
-      else next.add(addr);
-      setSelectedAddrs(next);
-      activeIds = Array.from(next);
-      if (activeIds.length === 0) return;
-    } else if (selectedAddrs.has(addr) && selectedAddrs.size > 1) {
-      // Dragging one member of a multi-selection moves ALL selected elements together!
-      activeIds = Array.from(selectedAddrs);
+      const next = new Set(selectedKeys);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      setSelectedKeys(next);
+      activeKeys = Array.from(next);
+      if (activeKeys.length === 0) return;
+    } else if (selectedKeys.has(key) && selectedKeys.size > 1) {
+      activeKeys = Array.from(selectedKeys);
     } else {
-      setSelectedAddrs(new Set([addr]));
-      activeIds = [addr];
+      setSelectedKeys(new Set([key]));
+      activeKeys = [key];
     }
 
-    const origOffsets: Record<string, { dx: number; dy: number }> = {};
-    for (const id of activeIds) {
-      origOffsets[id] = { ...(dragOffsets[id] || { dx: 0, dy: 0 }) };
+    const origCoords: Record<string, { x: number; y: number }> = {};
+    for (const k of activeKeys) {
+      const targetObj = ordered.find((o) => o.stableKey === k);
+      const curPos = targetObj ? posMap.get(targetObj.address) : undefined;
+      origCoords[k] = pinnedPositions[k]
+        ? { ...pinnedPositions[k] }
+        : { x: curPos?.x ?? padX, y: curPos?.y ?? baseY };
     }
 
     dragRef.current = {
-      ids: activeIds,
+      keys: activeKeys,
       startX: e.clientX,
       startY: e.clientY,
-      origOffsets,
+      origCoords,
       zoom,
     };
 
@@ -292,11 +309,11 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, label
       if (!dragRef.current) return;
       const dx = (ev.clientX - dragRef.current.startX) / dragRef.current.zoom;
       const dy = (ev.clientY - dragRef.current.startY) / dragRef.current.zoom;
-      const { ids, origOffsets: orig } = dragRef.current;
-      setDragOffsets((prev) => {
+      const { keys, origCoords: orig } = dragRef.current;
+      setPinnedPositions((prev) => {
         const next = { ...prev };
-        for (const id of ids) {
-          next[id] = { dx: orig[id].dx + dx, dy: orig[id].dy + dy };
+        for (const k of keys) {
+          next[k] = { x: Math.round(orig[k].x + dx), y: Math.round(orig[k].y + dy) };
         }
         return next;
       });
@@ -322,10 +339,10 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, label
         tool={canvasTool}
         onToolChange={setCanvasTool}
         onMarqueeSelect={handleMarqueeSelect}
-        hasCustomOffsets={Object.keys(dragOffsets).length > 0}
+        hasCustomOffsets={Object.keys(pinnedPositions).length > 0}
         onResetLayout={() => {
-          setDragOffsets({});
-          setSelectedAddrs(new Set());
+          setPinnedPositions({});
+          setSelectedKeys(new Set());
         }}
       >
         {(zoom) => (
@@ -429,17 +446,17 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, label
             {/* Textbook Nodes & Pointer Labels Above */}
             {ordered.map((obj) => {
               const pos = posMap.get(obj.address)!;
-              const isSelected = selectedAddrs.has(obj.address) || inspectedAddr === obj.address;
-              const isMultiSelected = selectedAddrs.has(obj.address);
+              const isSelected = selectedKeys.has(obj.stableKey) || inspectedAddr === obj.address;
+              const isMultiSelected = selectedKeys.has(obj.stableKey);
 
               return (
                 <g
-                  key={obj.address}
+                  key={obj.stableKey}
                   data-draggable="true"
                   className={obj.isNew ? 'ct-node-new' : undefined}
                   transform={`translate(${pos.x}, ${pos.y})`}
                   style={{ cursor: 'move', opacity: obj.freed ? 0.45 : 1 }}
-                  onMouseDown={(e) => startDrag(e, obj.address, zoom)}
+                  onMouseDown={(e) => startDrag(e, obj, zoom)}
                   onMouseEnter={() => setInspectedAddr(obj.address)}
                   onClick={(e) => {
                     e.stopPropagation();
