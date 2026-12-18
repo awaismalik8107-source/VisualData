@@ -129,10 +129,10 @@ export const GraphVisualizer: React.FC<Props> = ({ step }) => {
     }
   }
 
-  const size = 340;
+  const size = 460;
   const cx = size / 2;
   const cy = size / 2;
-  const radius = Math.min(126, 60 + vertexCount * 12);
+  const radius = Math.min(176, 80 + vertexCount * 16);
 
   const coords = Array.from({ length: vertexCount }, (_, i) => {
     const angle = (2 * Math.PI * i) / vertexCount - Math.PI / 2;

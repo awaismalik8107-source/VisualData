@@ -1,6 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import type { HeapBlockSnapshot, LabelDisplayMode, TraceStep, TracedValue } from '../../../shared/types';
-import { InteractiveCanvas } from './InteractiveCanvas';
+import { InteractiveCanvas, type CanvasTool } from './InteractiveCanvas';
 
 interface Props {
   step: TraceStep;
@@ -57,13 +57,14 @@ function fmtDetailed(v: TracedValue): string {
  */
 export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, labelMode = 'combined' }) => {
   const [dragOffsets, setDragOffsets] = useState<Record<string, { dx: number; dy: number }>>({});
+  const [selectedAddrs, setSelectedAddrs] = useState<Set<string>>(new Set());
+  const [canvasTool, setCanvasTool] = useState<CanvasTool>('pan');
   const [inspectedAddr, setInspectedAddr] = useState<string | null>(null);
   const dragRef = useRef<{
-    id: string;
+    ids: string[];
     startX: number;
     startY: number;
-    origDx: number;
-    origDy: number;
+    origOffsets: Record<string, { dx: number; dy: number }>;
     zoom: number;
   } | null>(null);
 
@@ -235,22 +236,70 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, label
     });
   });
 
-  const contentW = Math.max(540, padX * 2 + ordered.length * (nodeW + gapX) + 90);
-  const contentH = Math.max(260, baseY + 140 + (nullPointers.length > 0 ? 48 : 0));
+  const contentW = Math.max(960, padX * 2 + ordered.length * (nodeW + gapX) + 180);
+  const contentH = Math.max(520, baseY + 260 + (nullPointers.length > 0 ? 60 : 0));
+
+  const handleMarqueeSelect = (rect: { x: number; y: number; w: number; h: number }) => {
+    const next = new Set<string>();
+    for (const [addr, pos] of posMap.entries()) {
+      const overlaps =
+        pos.x < rect.x + rect.w &&
+        pos.x + pos.w > rect.x &&
+        pos.y < rect.y + rect.h &&
+        pos.y + pos.h > rect.y;
+      if (overlaps) next.add(addr);
+    }
+    setSelectedAddrs(next);
+    if (next.size === 1) {
+      setInspectedAddr(Array.from(next)[0]);
+    }
+  };
 
   const startDrag = (e: React.MouseEvent, addr: string, zoom: number) => {
     e.stopPropagation();
-    const cur = dragOffsets[addr] || { dx: 0, dy: 0 };
-    dragRef.current = { id: addr, startX: e.clientX, startY: e.clientY, origDx: cur.dx, origDy: cur.dy, zoom };
+
+    // Shift/Ctrl click toggles multi-selection without clearing other selected items
+    let activeIds: string[];
+    if (e.shiftKey || e.ctrlKey || e.metaKey) {
+      const next = new Set(selectedAddrs);
+      if (next.has(addr)) next.delete(addr);
+      else next.add(addr);
+      setSelectedAddrs(next);
+      activeIds = Array.from(next);
+      if (activeIds.length === 0) return;
+    } else if (selectedAddrs.has(addr) && selectedAddrs.size > 1) {
+      // Dragging one member of a multi-selection moves ALL selected elements together!
+      activeIds = Array.from(selectedAddrs);
+    } else {
+      setSelectedAddrs(new Set([addr]));
+      activeIds = [addr];
+    }
+
+    const origOffsets: Record<string, { dx: number; dy: number }> = {};
+    for (const id of activeIds) {
+      origOffsets[id] = { ...(dragOffsets[id] || { dx: 0, dy: 0 }) };
+    }
+
+    dragRef.current = {
+      ids: activeIds,
+      startX: e.clientX,
+      startY: e.clientY,
+      origOffsets,
+      zoom,
+    };
 
     const onMove = (ev: MouseEvent) => {
       if (!dragRef.current) return;
       const dx = (ev.clientX - dragRef.current.startX) / dragRef.current.zoom;
       const dy = (ev.clientY - dragRef.current.startY) / dragRef.current.zoom;
-      const id = dragRef.current.id;
-      const nx = dragRef.current.origDx + dx;
-      const ny = dragRef.current.origDy + dy;
-      setDragOffsets((prev) => ({ ...prev, [id]: { dx: nx, dy: ny } }));
+      const { ids, origOffsets: orig } = dragRef.current;
+      setDragOffsets((prev) => {
+        const next = { ...prev };
+        for (const id of ids) {
+          next[id] = { dx: orig[id].dx + dx, dy: orig[id].dy + dy };
+        }
+        return next;
+      });
     };
 
     const onUp = () => {
@@ -267,9 +316,20 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, label
 
   return (
     <div style={{ position: 'relative' }}>
-      <InteractiveCanvas height={420} contentWidth={contentW} contentHeight={contentH}>
+      <InteractiveCanvas
+        contentWidth={contentW}
+        contentHeight={contentH}
+        tool={canvasTool}
+        onToolChange={setCanvasTool}
+        onMarqueeSelect={handleMarqueeSelect}
+        hasCustomOffsets={Object.keys(dragOffsets).length > 0}
+        onResetLayout={() => {
+          setDragOffsets({});
+          setSelectedAddrs(new Set());
+        }}
+      >
         {(zoom) => (
-          <svg width={contentW} height={contentH} style={{ display: 'block' }}>
+          <svg width={contentW} height={contentH} style={{ display: 'block', overflow: 'visible' }}>
             <defs>
               <marker id="tb-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
                 <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--text-primary)" />
@@ -369,7 +429,8 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, label
             {/* Textbook Nodes & Pointer Labels Above */}
             {ordered.map((obj) => {
               const pos = posMap.get(obj.address)!;
-              const isSelected = inspectedAddr === obj.address;
+              const isSelected = selectedAddrs.has(obj.address) || inspectedAddr === obj.address;
+              const isMultiSelected = selectedAddrs.has(obj.address);
 
               return (
                 <g
@@ -423,9 +484,9 @@ export const ObjectPointerVisualizer: React.FC<Props> = ({ step, prevStep, label
                         width={pos.w}
                         height={pos.h}
                         rx={3}
-                        fill="var(--bg-surface)"
-                        stroke={isSelected ? 'var(--text-primary)' : 'var(--border-strong)'}
-                        strokeWidth={isSelected ? 2 : 1.4}
+                        fill={isMultiSelected ? 'var(--state-active-bg)' : 'var(--bg-surface)'}
+                        stroke={isMultiSelected ? 'var(--state-active)' : isSelected ? 'var(--text-primary)' : 'var(--border-strong)'}
+                        strokeWidth={isMultiSelected || isSelected ? 2 : 1.4}
                         strokeDasharray={obj.freed ? '4 3' : undefined}
                       />
 
